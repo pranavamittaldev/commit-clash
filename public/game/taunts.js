@@ -114,6 +114,11 @@ const LINES = {
     () => 'Approved. Mostly by me.',
   ],
   draw: [() => 'Same branch, same time tomorrow.'],
+  break: [
+    () => 'Crack! Technical debt always comes due.',
+    () => 'That armour was held together with TODOs.',
+    () => 'Should have refactored that before the fight.',
+  ],
 };
 
 // How often each moment gets a line, and who says it.
@@ -130,6 +135,7 @@ const RULES = {
   ko: { chance: 1, speaker: 'actor', roast: 0.3 },
   decision: { chance: 1, speaker: 'actor', roast: 0.2 },
   draw: { chance: 1, speaker: 'actor', roast: 0 },
+  break: { chance: 0.9, speaker: 'actor', roast: 0.6 },
 };
 
 // Pick a line nobody has said yet this fight; repeat only once all are used.

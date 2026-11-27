@@ -42,6 +42,7 @@
           <input type="radio" name="preset" id="p-balanced" value="balanced" checked><label for="p-balanced">Balanced</label>
           <input type="radio" name="preset" id="p-library" value="library"><label for="p-library">Picking a library</label>
           <input type="radio" name="preset" id="p-hackathon" value="hackathon"><label for="p-hackathon">Hackathon judge</label>
+          <input type="radio" name="preset" id="p-table" value="table"><label for="p-table">Code first</label>
         </fieldset>
         <button class="btn" type="submit" id="go">Weigh them in</button>
       </div>
@@ -62,7 +63,7 @@
 
     <section class="method" id="method">
       <h2>How the scores are worked out</h2>
-      <p>Each repo is read from GitHub: its file tree, README, commits, contributors, releases and issues, plus 20 source files sampled across the codebase. No code is run, so these are estimates, built the same way for both sides.</p>
+      <p>Each repo is read from GitHub: its file tree, README, commits, contributors, releases and issues, and every code file in it, read from one download of the whole repo. Examples, tutorials and fixtures are left out. No code is run, so these are estimates, built the same way for both sides.</p>
       <table class="method__table">
         <thead><tr><th scope="col">Parameter</th><th scope="col">Becomes</th><th scope="col">What is measured</th></tr></thead>
         <tbody>
@@ -76,7 +77,7 @@
           <tr><th scope="row">Community</th><td>Not in the fight</td><td>Stars and forks; only the library judge counts it</td></tr>
         </tbody>
       </table>
-      <p class="method__note">Left out on purpose: test coverage, benchmarks and deep static analysis, which all need the code cloned and run. A check for dependencies with known security holes comes later.</p>
+      <p class="method__note">Left out on purpose: test coverage, benchmarks and deep static analysis, which all need the code built and run. A check for dependencies with known security holes comes later.</p>
     </section>
   </main>
 

@@ -17,8 +17,17 @@ export const PARAMS = [
 ];
 
 export const WEIGHT_PRESETS = {
+  // The default, and what fight power uses. Maintenance (a team, releases,
+  // issues handled) counts as much as code quality: a small tidy repo can match
+  // a big one line for line; keeping quality up for years, with many hands, is
+  // what well-built projects do and individual projects rarely have yet.
   balanced: {
     label: 'Balanced',
+    weights: { codeQuality: 0.2, testing: 0.2, architecture: 0.1, security: 0.15, documentation: 0.1, maintainability: 0.2, dependencies: 0.05, community: 0 },
+  },
+  // The original table these weights came from: code quality first.
+  table: {
+    label: 'Code first',
     weights: { codeQuality: 0.25, testing: 0.2, architecture: 0.15, security: 0.15, documentation: 0.1, maintainability: 0.1, dependencies: 0.05, community: 0 },
   },
   library: {
@@ -134,8 +143,8 @@ function scoreArchitecture({ tree }) {
   if (!total) return { score: 5, evidence: ['No source files it could recognise, so architecture sits at a neutral 5'] };
   const raw = mean([isGo ? 10 : thresholds.rootFraction(rootFrac, total), thresholds.godFileShare(godShare), thresholds.crowding(tree.maxFilesInDir)]);
   // Structure only shows once there is something to structure: a 1-file repo
-  // is not "well organised", it is too small to tell. Full weight from 15 files.
-  const confidence = Math.min(1, total / 15);
+  // is not "well organised", it is too small to tell. Full weight from 10 files.
+  const confidence = Math.min(1, total / 10);
   const evidence = [
     isGo ? 'Go keeps its main package in the root folder, so root files are not counted against it'
       : `${pct(rootFrac)} of source files sit loose in the root folder`,
@@ -153,7 +162,10 @@ function scoreSecurity({ sample, tree }) {
   if (!tree.hasDependabot) { score -= 1; evidence.push('No Dependabot or Renovate config'); } else evidence.push('Dependabot or Renovate keeps dependencies patched');
   if (tree.hasManifest && !tree.hasLockfile) { score -= 1; evidence.push('Dependencies are not locked (no lockfile)'); }
   if (sample.secrets.length) {
-    score -= Math.min(6, 3 * sample.secrets.length);
+    // A generic "apiKey = ..." match is often a public or sample value; a pattern
+    // with a known format (AWS, GitHub, private key) is far likelier to be real.
+    const generic = sample.secrets.filter((s) => s.kind === 'Hard-coded credential').length;
+    score -= Math.min(6, 3 * (sample.secrets.length - generic)) + Math.min(3, generic);
     const kinds = [...new Set(sample.secrets.map((s) => s.kind))].join(', ');
     evidence.push(`Possible committed secrets: ${plural(sample.secrets.length, 'finding')} (${kinds})`);
   } else {
@@ -255,5 +267,8 @@ export function toFighter(scores) {
     guard: Math.round(scores.security * 10),
     special: Math.round(scores.documentation * 10),
     stamina: Math.round(scores.dependencies * 10),
+    // The overall (balanced) score. It scales HP and every blow, so the fight
+    // follows the overall verdict and the stats above decide how it plays out.
+    power: weightedTotal(scores, WEIGHT_PRESETS.balanced.weights),
   };
 }

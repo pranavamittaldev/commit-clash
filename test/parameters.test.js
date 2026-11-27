@@ -64,7 +64,8 @@ test('community is a parameter that counts only when a preset weights it, and ne
   assert.equal(p.stat, null);
   assert.equal(WEIGHT_PRESETS.balanced.weights.community, 0);
   assert.ok(WEIGHT_PRESETS.library.weights.community > 0);
-  assert.equal(Object.keys(toFighter({ codeQuality: 5, testing: 5, architecture: 5, security: 5, documentation: 5, maintainability: 5, dependencies: 5, community: 10 })).length, 7);
+  const f = toFighter({ codeQuality: 5, testing: 5, architecture: 5, security: 5, documentation: 5, maintainability: 5, dependencies: 5, community: 10 });
+  assert.deepEqual(Object.keys(f).filter((k) => k !== 'power').sort(), ['attack', 'defense', 'guard', 'hp', 'special', 'speed', 'stamina']);
 });
 
 const base = {

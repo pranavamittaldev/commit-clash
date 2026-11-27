@@ -39,6 +39,9 @@ export const LANG_BY_EXT = {
 const IGNORED_DIR = /(^|\/)(node_modules|vendor|vendors|third_party|third-party|external|dist|build|out|target|\.next|\.nuxt|coverage|__pycache__|\.venv|venv|env|bower_components|Pods|generated|\.yarn|site-packages|migrations)\//i;
 const IGNORED_FILE = /(\.min\.(js|css)$|\.d\.ts$|\.pb\.go$|_pb2\.py$|\.bundle\.js$|\.generated\.\w+$)/i;
 const TEST_DIR = /(^|\/)(tests?|__tests__|spec|specs|testing|e2e|cypress)\//i;
+// Code that ships with a project but is not the product: docs and tutorial
+// snippets (deliberately repetitive), generated fixtures, demos, benchmarks.
+const EXAMPLE_DIR = /(^|\/)(docs?|docs?_src|documentation|examples?|samples?|tutorials?|demos?|fixtures?|benchmarks?|bench|sandbox|playground)\//i;
 const TEST_FILE = /([._-](test|spec|e2e)\.[a-z]+$|(^|\/)(tests?|specs?)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py|rb|exs?)$|Tests?\.(java|kt|cs|swift)$|_spec\.rb$)/;
 
 export function extOf(path) {
@@ -51,6 +54,7 @@ export function classifyPath(path) {
   const isCode = Boolean(LANG_BY_EXT[extOf(path)]);
   if (!isCode) return 'other';
   if (TEST_DIR.test(path) || TEST_FILE.test(path)) return 'test';
+  if (EXAMPLE_DIR.test(path)) return 'example';
   return 'source';
 }
 
@@ -215,34 +219,73 @@ const DUP_WINDOW = 5;
 // lone brackets, comments (licence headers above all) and 'use strict'.
 const NOISE_LINE = /^(import\b|from\b|#include\b|using\b|package\b|require\(|const \w+ = require\(|[{}()[\];,]+$|\/\/|\/\*|\*|#|"""|'''|['"]use strict['"];?$)/;
 
-// Lines that carry code, each with its original line number.
-function normalizedLines(text) {
-  return text.split(/\r?\n/)
-    .map((l, i) => ({ t: l.trim().replace(/\s+/g, ' '), line: i + 1 }))
-    .filter((x) => x.t.length > 2 && !NOISE_LINE.test(x.t));
-}
-
 // Copy-pasted blocks of DUP_WINDOW or more lines, across or within files.
 // files: [{ path, text }]. Returns the share of duplicated lines and the
-// biggest blocks, with where each copy starts.
+// biggest blocks, with where each copy starts. Windows of lines are hashed to
+// numbers, so a whole repo (millions of lines) fits in memory.
+const fnv = (s) => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return h >>> 0;
+};
+const djb = (s) => {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = (Math.imul(h, 33) ^ s.charCodeAt(i)) >>> 0;
+  return h;
+};
+const SPOT = 2 ** 21; // packs (file, index) into one number: file * SPOT + index
+
 export function duplicateBlocks(files) {
-  const norm = files.map((f) => normalizedLines(f.text));
-  const total = norm.reduce((s, f) => s + f.length, 0);
+  const norm = files.map((f) => {
+    const hashA = [], hashB = [], line = [];
+    f.text.split(/\r?\n/).forEach((l, i) => {
+      const t = l.trim().replace(/\s+/g, ' ');
+      if (t.length <= 2 || NOISE_LINE.test(t)) return;
+      hashA.push(fnv(t)); hashB.push(djb(t)); line.push(i + 1);
+    });
+    return { hashA, hashB, line };
+  });
+  const total = norm.reduce((s, f) => s + f.line.length, 0);
   if (!total) return { percent: 0, blocks: [] };
-  const seen = new Map(); // window key -> [[fileIdx, start], ...]
-  norm.forEach((lines, fi) => {
-    for (let i = 0; i + DUP_WINDOW <= lines.length; i++) {
-      const key = lines.slice(i, i + DUP_WINDOW).map((x) => x.t).join('\n');
-      if (!seen.has(key)) seen.set(key, []);
-      seen.get(key).push([fi, i]);
+  const seen = new Map(); // window hash -> packed spot, or an array of them once repeated
+  norm.forEach((f, fi) => {
+    for (let i = 0; i + DUP_WINDOW <= f.line.length; i++) {
+      let a = 0, b = 0;
+      for (let k = 0; k < DUP_WINDOW; k++) {
+        a = (Math.imul(a, 0x01000193) ^ f.hashA[i + k]) >>> 0;
+        b = (Math.imul(b, 31) + f.hashB[i + k]) >>> 0;
+      }
+      const key = a * 2097152 + (b & 0x1fffff);
+      const spot = fi * SPOT + i;
+      const prev = seen.get(key);
+      if (prev === undefined) seen.set(key, spot);
+      else if (typeof prev === 'number') seen.set(key, [prev, spot]);
+      else if (prev.length < 50) prev.push(spot);
     }
   });
-  const dup = norm.map((f) => new Uint8Array(f.length));
+  // A file kept in two versions (v1/engine.js and v2/engine.js, or Apollo's two
+  // programs each with its own INTERPRETER.agc) shares code by design; only
+  // repeats inside one file, or across differently named files, are copy-paste.
+  const twinName = files.map((f) => f.path.split('/').pop().replace(/\.[^.]+$/, '').replace(/[^a-z0-9]/gi, '').toLowerCase());
+  const copies = (s, t) => {
+    const fs = Math.floor(s / SPOT), ft = Math.floor(t / SPOT);
+    return fs === ft || twinName[fs] !== twinName[ft];
+  };
+  const dup = norm.map((f) => new Uint8Array(f.line.length));
   const pairs = [];
   for (const spots of seen.values()) {
-    if (spots.length < 2) continue;
-    for (const [fi, start] of spots) for (let k = 0; k < DUP_WINDOW; k++) dup[fi][start + k] = 1;
-    for (let k = 1; k < spots.length; k++) pairs.push([...spots[0], ...spots[k]]);
+    if (typeof spots === 'number') continue;
+    let first = null, added = 0;
+    for (const s of spots) {
+      if (!spots.some((t) => t !== s && copies(s, t))) continue;
+      const fi = Math.floor(s / SPOT), start = s % SPOT;
+      for (let k = 0; k < DUP_WINDOW; k++) dup[fi][start + k] = 1;
+      if (first === null) first = s;
+      else if (added < 3 && copies(first, s)) {
+        pairs.push([Math.floor(first / SPOT), first % SPOT, Math.floor(s / SPOT), s % SPOT]);
+        added++;
+      }
+    }
   }
   // The overlapping windows of one long block merge into one block.
   pairs.sort((x, y) => x[0] - y[0] || x[2] - y[2] || x[1] - y[1] || x[3] - y[3]);
@@ -252,19 +295,21 @@ export function duplicateBlocks(files) {
     if (prev && prev.fa === fa && prev.fb === fb && prev.ia + prev.run === ia && prev.ib + prev.run === ib) prev.run++;
     else runs.push({ fa, ia, fb, ib, run: 1 });
   }
-  const dupLines = dup.reduce((s, arr) => s + arr.reduce((a, b) => a + b, 0), 0);
+  let dupLines = 0;
+  for (const arr of dup) for (let i = 0; i < arr.length; i++) dupLines += arr[i];
   return {
     percent: Math.round((dupLines / total) * 1000) / 10,
     blocks: runs
       .map((r) => ({
-        a: { path: files[r.fa].path, line: norm[r.fa][r.ia].line },
-        b: { path: files[r.fb].path, line: norm[r.fb][r.ib].line },
+        a: { path: files[r.fa].path, line: norm[r.fa].line[r.ia] },
+        b: { path: files[r.fb].path, line: norm[r.fb].line[r.ib] },
         lines: DUP_WINDOW + r.run - 1,
       }))
       .sort((x, y) => y.lines - x.lines)
       .slice(0, 5),
   };
 }
+
 
 export function duplicationPercent(texts) {
   return duplicateBlocks(texts.map((text, i) => ({ path: String(i), text }))).percent;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { WEIGHT_PRESETS, weightedTotal, scoreRepo, toFighter, thresholds } from '../server/scoring.js';
 
 test('weightedTotal matches the hand-worked example table', () => {
-  const w = WEIGHT_PRESETS.balanced.weights;
+  const w = WEIGHT_PRESETS.table.weights; // the hand-worked table used these weights
   const a = { codeQuality: 8, testing: 7, architecture: 7, security: 9, documentation: 6, maintainability: 8, dependencies: 7 };
   const b = { codeQuality: 6, testing: 4, architecture: 8, security: 6, documentation: 9, maintainability: 5, dependencies: 7 };
   assert.equal(weightedTotal(a, w), 7.55);

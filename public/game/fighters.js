@@ -151,6 +151,71 @@ export function drawFighter(ctx, o) {
   ctx.arc(sx + fax, sy + fay, w * 0.95, 0, Math.PI * 2);
   ctx.fill();
 
+  // breakable armour, cracked by the hits it has taken
+  for (const piece of o.armor || []) {
+    if (piece.broken) continue;
+    drawArmorPiece(ctx, piece, { headX, headY, R, w, f, fistX: sx + fax, fistY: sy + fay, sx, sy, bax, bay, c, down: p.down });
+  }
+
   // where a punch from this fighter lands (used for hit sparks)
   return { fistX: sx + fax, fistY: sy + fay, chestX: (hx + sx) / 2, chestY: (hy + sy) / 2 };
+}
+
+// Jagged crack lines across a piece: one per hit it has absorbed.
+function cracks(ctx, n, x, y, wd, ht, colour, lw) {
+  ctx.strokeStyle = colour;
+  ctx.lineWidth = lw;
+  for (let i = 0; i < n; i++) {
+    const cx = x + wd * (0.3 + 0.4 * ((i * 37) % 10) / 10);
+    ctx.beginPath();
+    ctx.moveTo(cx, y);
+    for (let k = 1; k <= 4; k++) ctx.lineTo(cx + (k % 2 ? 1 : -1) * wd * 0.12, y + (ht * k) / 4);
+    ctx.stroke();
+  }
+}
+
+/**
+ * @param piece { kind: 'shield'|'helmet'|'gauntlets'|'mask', cracks, max, broken }
+ */
+function drawArmorPiece(ctx, piece, g) {
+  const { headX, headY, R, w, f, c } = g;
+  const metal = c.metal || c.ink2;
+  ctx.save();
+  ctx.fillStyle = metal;
+  ctx.strokeStyle = c.ink;
+  ctx.lineWidth = Math.max(1.5, w * 0.35);
+  if (piece.kind === 'helmet') {
+    ctx.beginPath();
+    ctx.arc(headX, headY - R * 0.05, R * 1.18, Math.PI * 1.02, Math.PI * 1.98);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    cracks(ctx, piece.cracks, headX - R, headY - R * 1.2, R * 2, R * 1.1, c.paper, Math.max(1.5, w * 0.3));
+  } else if (piece.kind === 'mask') {
+    const mx = headX + f * R * 0.05 - R * 0.75, my = headY + R * 0.1;
+    ctx.beginPath();
+    ctx.roundRect(mx, my, R * 1.5, R * 0.6, R * 0.2);
+    ctx.fill();
+    ctx.stroke();
+    cracks(ctx, piece.cracks, mx, my, R * 1.5, R * 0.6, c.paper, Math.max(1, w * 0.25));
+  } else if (piece.kind === 'gauntlets') {
+    for (const [x, y] of [[g.fistX, g.fistY], [g.sx + g.bax, g.sy + g.bay]]) {
+      ctx.beginPath();
+      ctx.arc(x, y, w * 1.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      cracks(ctx, piece.cracks, x - w * 1.2, y - w * 1.2, w * 2.4, w * 2.4, c.paper, Math.max(1, w * 0.25));
+    }
+  } else if (piece.kind === 'shield') {
+    // held on the front forearm, between the fighter and the opponent
+    const sw = R * 1.6, sh = R * 2.6;
+    const x = g.sx + f * R * 1.1 - sw / 2, y = g.sy - R * 0.3;
+    if (g.down > 0.5) { ctx.restore(); return; }
+    ctx.beginPath();
+    ctx.roundRect(x, y, sw, sh, [R * 0.3, R * 0.3, R * 0.9, R * 0.9]);
+    ctx.fill();
+    ctx.stroke();
+    cracks(ctx, piece.cracks, x, y + sh * 0.05, sw, sh * 0.9, c.paper, Math.max(1.5, w * 0.3));
+  }
+  ctx.restore();
 }

@@ -3,6 +3,7 @@ import { Arena } from './game/arena.js';
 import { simulate, seedFrom } from './game/battle.js';
 import { createDuel, playRound, canSpecial } from './game/duel.js';
 import { drawCard } from './game/card.js';
+import { buildAutopsy } from './game/autopsy.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const form = $('#match');
@@ -111,6 +112,7 @@ function hudSide(side, name, fighter) {
       <p class="hud__nums"><span data-hpnum="${side}">${fighter.hp}</span> of ${fighter.hp} HP</p>
       <div class="meter" role="presentation"><span class="meter__fill" data-meter="${side}"></span></div>
       <p class="hud__meter-label">Special</p>
+      <p class="hud__armor" data-armor="${side}"></p>
     </div>`;
 }
 
@@ -169,6 +171,7 @@ function fightHTML(data) {
         <button type="button" class="link-btn" data-card>Save the result as an image</button>
         <p class="share__status" data-share-status aria-live="polite"></p>
       </div>
+      <section class="autopsy" data-autopsy hidden aria-labelledby="autopsy-h"></section>
       <details class="log">
         <summary>Full commentary</summary>
         <ol data-log></ol>
@@ -227,6 +230,7 @@ function startFight(data) {
 
   const run = () => {
     const s = seed();
+    root.querySelector('[data-autopsy]').hidden = true;
     if (mode === 'watch') {
       duel = null;
       arena.load(simulate(data.a.fighter, data.b.fighter, { seed: s }), ctx, s);
@@ -241,7 +245,10 @@ function startFight(data) {
   };
 
   arena = new Arena(root, {
-    onEnd: (sim) => { lastFight = { winner: sim.winner, method: sim.method, turns: sim.events.at(-1).turn }; },
+    onEnd: (sim) => {
+      lastFight = { winner: sim.winner, method: sim.method, turns: sim.events.at(-1).turn };
+      renderAutopsy(root.querySelector('[data-autopsy]'), buildAutopsy(sim, arena.lines, arena.narrCtx), names, lastFight.turns);
+    },
   });
   run();
 
@@ -329,6 +336,38 @@ function startFight(data) {
       status.textContent = 'The image could not be made in this browser.';
     }
   });
+}
+
+// ---------- the autopsy ----------
+
+function renderAutopsy(el, a, names, turns) {
+  if (!el) return;
+  if (!a.loser) { el.hidden = true; return; }
+  const loser = names[a.loser], winner = names[a.winner];
+  const how = a.method === 'ko' ? `was knocked out in round ${turns}` : 'lost on points';
+  const rows = a.damage.map((d) => `<tr><th scope="row">${esc(d.label)}</th><td class="num">${d.hp}</td><td class="num">${d.hits}</td></tr>`).join('');
+  const broken = a.broken.length
+    ? `<h4>Armour broken</h4><ul class="autopsy__broken">${a.broken.map((b) => `<li><strong>${esc(b.kind[0].toUpperCase() + b.kind.slice(1))}:</strong> ${esc(b.text)}</li>`).join('')}</ul>`
+    : '';
+  const diff = a.fixes.map((f) => `<span class="diff__del">- ${esc(f.text)}  (${f.hp} HP)</span>\n<span class="diff__add">+ ${esc(f.advice)}</span>`).join('\n');
+  el.innerHTML = `
+    <h3 id="autopsy-h">Autopsy: why ${esc(loser)} lost</h3>
+    <p class="autopsy__lead">${esc(loser)} ${how} by ${esc(winner)}. This is where the damage got in, and what to fix before the rematch.</p>
+    <div class="autopsy__grid">
+      <div>
+        <h4>Damage taken, by weak spot</h4>
+        <table class="autopsy__table">
+          <thead><tr><th scope="col">Weak spot</th><th scope="col">HP lost</th><th scope="col">Hits</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+        ${broken}
+      </div>
+      <div>
+        <h4>Fix list</h4>
+        ${a.fixes.length ? `<pre class="diff">${diff}</pre>` : '<p>No single weak spot stood out: every blow landed clean.</p>'}
+      </div>
+    </div>`;
+  el.hidden = false;
 }
 
 function showResult(data) {

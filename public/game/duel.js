@@ -6,20 +6,23 @@
 //   special  needs a full meter; double damage that goes through a guard
 //
 // Events use the same shape as simulate(), so the arena plays both the same way.
-import { mulberry32, RULES } from './battle.js';
+import { mulberry32, RULES, withPower, freshArmor, strikeArmor, ARMOR } from './battle.js';
 
 const other = (side) => (side === 'a' ? 'b' : 'a');
 const GUARD_METER = 10;
 const BLOCKED_STRIKE_METER = 15;
 
 export function createDuel(statsA, statsB, seed = 1, { maxTurns = 30 } = {}) {
+  statsA = withPower(statsA);
+  statsB = withPower(statsB);
   const d = {
     rng: mulberry32(seed),
     f: {
-      a: { ...statsA, cur: statsA.hp, meter: 0, tiredSaid: false, lowSaid: false },
-      b: { ...statsB, cur: statsB.hp, meter: 0, tiredSaid: false, lowSaid: false },
+      a: { ...statsA, cur: statsA.hp, meter: 0, tiredSaid: false, lowSaid: false, armor: freshArmor(statsA.parts) },
+      b: { ...statsB, cur: statsB.hp, meter: 0, tiredSaid: false, lowSaid: false, armor: freshArmor(statsB.parts) },
     },
     maxHp: { a: statsA.hp, b: statsB.hp },
+    parts: { a: (statsA.parts || []).map((p) => ({ ...p })), b: (statsB.parts || []).map((p) => ({ ...p })) },
     maxTurns,
     turn: 0,
     over: false,
@@ -52,7 +55,7 @@ function attack(d, side, move, defenderGuards, out) {
     atk.tiredSaid = true;
     emit(d, { kind: 'tired', actor: side, target: other(side) }, out);
   }
-  let dmg = RULES.base(atk.attack) * (0.85 + rng() * 0.3) * RULES.mitigation(def.defense) * fatigue;
+  let dmg = RULES.base(atk.attack) * (0.85 + rng() * 0.3) * RULES.mitigation(def.defense) * fatigue * RULES.power(atk.power);
   let kind = 'hit';
   if (move === 'special') {
     kind = 'special';
@@ -72,10 +75,13 @@ function attack(d, side, move, defenderGuards, out) {
       dmg *= 1.6;
     }
   }
+  const struck = ['hit', 'crit', 'special'].includes(kind) ? strikeArmor(def, rng) : null;
+  if (struck) dmg *= ARMOR.exposed;
   dmg = kind === 'dodge' ? 0 : Math.max(1, Math.round(dmg));
   def.cur = Math.max(0, def.cur - dmg);
   if (dmg && kind !== 'block') def.meter = Math.min(100, def.meter + RULES.meterOnHurt);
-  emit(d, { kind, actor: side, target: other(side), damage: dmg }, out);
+  emit(d, { kind, actor: side, target: other(side), damage: dmg, ...(struck ? { part: struck.id } : {}) }, out);
+  if (struck?.broke) emit(d, { kind: 'break', actor: side, target: other(side), part: struck.id }, out);
   if (def.cur > 0 && !def.lowSaid && def.cur / def.hp < 0.25) {
     def.lowSaid = true;
     emit(d, { kind: 'lowhp', actor: other(side), target: side }, out);

@@ -78,7 +78,20 @@ export function makeWeakSpotPicker(ctx) {
   };
 }
 
+export const PART_NAMES = { shield: 'shield', helmet: 'helmet', gauntlets: 'gauntlets', mask: 'mask' };
+const SHATTER_EFFECT = {
+  shield: 'Its defense drops for the rest of the fight.',
+  helmet: 'Its defense drops for the rest of the fight.',
+  mask: 'Its guard drops for the rest of the fight.',
+  gauntlets: 'Its punches lose power.',
+};
+
+const partOf = (e, ctx) => (e.part ? ctx.parts?.[e.target]?.find((p) => p.id === e.part) : null);
+const asWeak = (part) => ({ ...part.finding, param: part.param, label: WEAK_LABELS[part.param], part: part.kind });
+
 function weakSpot(e, ctx) {
+  const part = partOf(e, ctx);
+  if (part) return asWeak(part); // a blow on armour exposes exactly what the armour stands for
   if (!LANDS.has(e.kind) || !ctx.pick) return null;
   const spot = ctx.pick(e.target);
   return spot ? { ...spot, label: WEAK_LABELS[spot.param] } : null; // keeps tag and data for the taunts
@@ -89,7 +102,8 @@ export function describe(e, ctx, rng = Math.random) {
   const X = ctx.names[e.actor];
   const Y = ctx.names[e.target];
   const weak = weakSpot(e, ctx);
-  const why = weak ? ` ${weak.label}: ${sentence(weak.text)}` : '';
+  const cracked = weak?.part && e.kind !== 'break' ? ` ${Y}'s ${PART_NAMES[weak.part]} cracks.` : '';
+  const why = weak ? `${cracked} ${weak.label}: ${sentence(weak.text)}` : '';
   let text;
   switch (e.kind) {
     case 'open':
@@ -115,6 +129,11 @@ export function describe(e, ctx, rng = Math.random) {
       break;
     case 'special':
       text = `${X} unleashes its special for ${e.damage}!${why || because(e.actor, 'special', ctx, rng)}`;
+      break;
+    case 'break':
+      text = weak
+        ? `${Y}'s ${PART_NAMES[weak.part]} shatters! ${weak.label}: ${sentence(weak.text)} ${SHATTER_EFFECT[weak.part] || ''}`.trim()
+        : `${Y}'s armour shatters!`;
       break;
     case 'standoff':
       text = `${ctx.names.a} and ${ctx.names.b} both cover up and circle. Their meters build.`;

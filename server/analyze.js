@@ -4,20 +4,23 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { api, raw, mapLimit, GitHubError } from './github.js';
+import { api, raw, mapLimit, GitHubError, getToken } from './github.js';
+import { downloadAndRead } from './fullscan.js';
 import {
   parseRepo, classifyPath, extOf, LANG_BY_EXT, analyzeSource, findSecrets,
   countDependencies, analyzeReadme, MANIFESTS, LOCKFILES, detectTestKinds, duplicateBlocks, untestedFiles, secretScanTargets,
 } from './metrics.js';
 import { checkOutdated } from './outdated.js';
 import { buildFindings } from './findings.js';
+import { buildArmor } from './armor.js';
 import { scoreRepo, toFighter } from './scoring.js';
 
 const CACHE_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '.cache');
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const CACHE_VERSION = 7; // bump when the analysis gathers new facts
+const CACHE_VERSION = 13; // bump when the analysis gathers new facts
 const SAMPLE_SIZE = 20;
-const GOD_FILE_BYTES = 40_000;
+const GOD_FILE_BYTES = 40_000;  // when only sizes are known
+const GOD_FILE_LINES = 1_000;   // when the file was read
 const DAY = 24 * 60 * 60 * 1000;
 
 const inflight = new Map();
@@ -50,12 +53,17 @@ function summarizeTree(entries) {
   const blobs = entries.filter((e) => e.type === 'blob');
   const paths = new Set(blobs.map((b) => b.path));
   const has = (re) => blobs.some((b) => re.test(b.path));
-  const source = [], tests = [];
+  let source = [];
+  const tests = [], examples = [];
   for (const b of blobs) {
     const kind = classifyPath(b.path);
     if (kind === 'source') source.push(b);
     else if (kind === 'test') tests.push(b);
+    else if (kind === 'example') examples.push(b);
   }
+  // A repo that is nothing but a docs site or a set of examples is judged on those.
+  const useExamples = !source.length && examples.length > 0;
+  if (useExamples) source = examples;
   const perDir = new Map();
   for (const s of source) {
     const dir = s.path.includes('/') ? s.path.slice(0, s.path.lastIndexOf('/')) : '.';
@@ -70,7 +78,7 @@ function summarizeTree(entries) {
   const primaryExt = Object.entries(langCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
   const busiest = [...perDir.entries()].sort((a, b) => b[1] - a[1])[0];
   return {
-    source, tests, langCounts, manifest,
+    source, tests, langCounts, manifest, useExamples,
     busiestDir: busiest ? { dir: busiest[0] === '.' ? 'The root folder' : busiest[0], count: busiest[1] } : null,
     giantFiles: source.filter((s) => s.size > GOD_FILE_BYTES).sort((a, b) => b.size - a.size).slice(0, 3)
       .map((s) => ({ path: s.path, kb: Math.round(s.size / 1024) })),
@@ -102,16 +110,44 @@ function summarizeTree(entries) {
   };
 }
 
-function pickSample(source) {
+function pickSample(source, size = SAMPLE_SIZE) {
   const candidates = source.filter((s) => s.size >= 200 && s.size <= 150_000).sort((a, b) => b.size - a.size);
-  if (candidates.length <= SAMPLE_SIZE) return candidates;
+  if (candidates.length <= size) return candidates;
   // Spread across the size range instead of only the biggest files.
-  const step = candidates.length / SAMPLE_SIZE;
-  return Array.from({ length: SAMPLE_SIZE }, (_, i) => candidates[Math.floor(i * step)]);
+  const step = candidates.length / size;
+  return Array.from({ length: size }, (_, i) => candidates[Math.floor(i * step)]);
 }
 
 // Counts up to 100 items. Returns `fallback` when GitHub refuses the list
 // (it won't list contributors for enormous histories, for instance).
+// Returns { code: [{path,text}], other: [{path,text}], mode }. `code` is source
+// files for the metrics; `other` is small text files read only for secrets.
+async function readCode(full, branch, entries, source, useExamples = false) {
+  const isCode = (path) => { const k = classifyPath(path); return k === 'source' || (useExamples && k === 'example'); };
+  const sourcePaths = new Set(source.map((s) => s.path));
+  const scanPaths = new Set(secretScanTargets(entries, sourcePaths, 400).map((b) => b.path));
+  try {
+    const t = await downloadAndRead(full, branch, getToken(), {
+      want: (path, size) => (isCode(path) && size <= 1_000_000) || scanPaths.has(path),
+      maxBytes: 80e6,
+      timeoutMs: 75_000,
+    });
+    const code = t.files.filter((f) => isCode(f.path));
+    if (code.length || !source.length) {
+      return { code, other: t.files.filter((f) => !isCode(f.path)), mode: t.complete ? 'full' : 'partial' };
+    }
+  } catch { /* fall back to sampling below */ }
+  const sample = pickSample(source, 60);
+  const extra = secretScanTargets(entries, new Set(sample.map((s) => s.path)));
+  const texts = await mapLimit([...sample, ...extra], 8, (f) => raw(full, branch, f.path).catch(() => null));
+  const code = [], other = [];
+  texts.forEach((text, i) => {
+    if (text == null) return;
+    (i < sample.length ? code : other).push({ path: (i < sample.length ? sample[i] : extra[i - sample.length]).path, text });
+  });
+  return { code, other, mode: 'sample' };
+}
+
 async function count(path, fallback = 0) {
   try {
     const list = await api(path, { allow404: true });
@@ -153,27 +189,28 @@ async function collect(owner, repo) {
   ]);
 
   const entries = treeRes?.tree || [];
-  const { source, tests, langCounts, manifest, summary, busiestDir, giantFiles } = summarizeTree(entries);
+  const { source, tests, langCounts, manifest, summary, busiestDir, giantFiles, useExamples } = summarizeTree(entries);
   summary.truncated = Boolean(treeRes?.truncated);
 
-  // Sampled source files feed the code metrics and the secret scan; up to 40
-  // more small text files of any kind (suspicious names first) feed the secret scan.
-  const sample = pickSample(source);
-  const configLike = secretScanTargets(entries, new Set(sample.map((s) => s.path)));
-
-  const texts = await mapLimit([...sample, ...configLike], 8, (f) => raw(full, branch, f.path).catch(() => null));
-  const agg = { files: 0, codeLines: 0, commentLines: 0, functions: 0, decisions: 0, longLines: 0, duplicationPct: 0, secrets: [], todos: 0, mixedIndentFiles: 0, paths: [], linesRead: 0, secretFiles: 0, structuredLines: 0 };
+  // Read the code. Normally the whole repo, from one tarball; a repo too big for
+  // the byte budget or the deadline is read as far as it fits ('partial'); if the
+  // download fails, a spread-out sample of files is fetched one by one ('sample').
+  const { code: codeRead, other: otherRead, mode } = await readCode(full, branch, entries, source, useExamples);
+  const agg = {
+    files: 0, codeLines: 0, commentLines: 0, functions: 0, decisions: 0, longLines: 0, duplicationPct: 0, secrets: [],
+    todos: 0, mixedIndentFiles: 0, paths: [], linesRead: 0, secretFiles: 0, structuredLines: 0,
+    coverage: { mode, sourceFiles: source.length, filesRead: 0 },
+  };
   const codeFiles = [];
   const perFile = [];
-  texts.forEach((text, i) => {
-    if (text == null) return;
-    const entry = i < sample.length ? sample[i] : configLike[i - sample.length];
+  for (const f of [...codeRead, ...otherRead]) {
     agg.secretFiles++;
-    agg.secrets.push(...findSecrets(text, entry.path));
-    if (i >= sample.length) return;
+    agg.secrets.push(...findSecrets(f.text, f.path));
+  }
+  for (const { path, text } of codeRead) {
     const lines = text.split('\n');
-    if (text.length / Math.max(1, lines.length) > 200) return; // minified, skip
-    const r = analyzeSource(text, LANG_BY_EXT[extOf(entry.path)]);
+    if (text.length / Math.max(1, lines.length) > 200) continue; // minified, skip
+    const r = analyzeSource(text, LANG_BY_EXT[extOf(path)]);
     agg.files++;
     agg.codeLines += r.codeLines;
     agg.commentLines += r.commentLines;
@@ -185,13 +222,22 @@ async function collect(owner, repo) {
     agg.longLines += r.longLines;
     agg.todos += r.todos;
     if (r.mixedIndent) agg.mixedIndentFiles++;
-    codeFiles.push({ path: entry.path, text });
-    perFile.push({ path: entry.path, ...r });
-    agg.paths.push(entry.path);
+    codeFiles.push({ path, text });
+    perFile.push({ path, totalLines: lines.length, ...r });
+    agg.paths.push(path);
     agg.linesRead += lines.length;
-  });
+  }
+  agg.coverage.filesRead = agg.files;
   const dup = duplicateBlocks(codeFiles);
   agg.duplicationPct = dup.percent;
+
+  // With every file read, a giant file is judged by its length, not its bytes.
+  let giants = giantFiles;
+  if (mode !== 'sample') {
+    const big = perFile.filter((p) => p.totalLines > GOD_FILE_LINES).sort((a, b) => b.totalLines - a.totalLines);
+    summary.godFiles = big.length;
+    giants = big.slice(0, 3).map((p) => ({ path: p.path, lines: p.totalLines, kb: Math.round((source.find((s) => s.path === p.path)?.size || 0) / 1024) }));
+  }
 
   const manifestText = manifest ? await raw(full, branch, manifest) : null;
   const outdated = manifestText ? await checkOutdated(manifest, manifestText) : null;
@@ -222,7 +268,7 @@ async function collect(owner, repo) {
     secrets: agg.secrets,
     sensitiveFiles: summary.sensitiveFiles,
     untested: untestedFiles(source, tests.map((t) => t.path)),
-    giantFiles,
+    giantFiles: giants,
     busiestDir,
     rootLoose: summary.rootSourceFiles,
     isGo: summary.primaryExt === 'go',
@@ -243,7 +289,10 @@ async function collect(owner, repo) {
     scores,
     evidence,
     findings,
-    fighter: toFighter(scores),
+    fighter: {
+      ...toFighter(scores),
+      parts: buildArmor({ perFile, findings, tree: summary, activity: rawFacts.activity, deps: rawFacts.deps, secrets: agg.secrets }),
+    },
     analyzedAt: new Date().toISOString(),
   };
 }

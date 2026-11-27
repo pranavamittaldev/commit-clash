@@ -72,7 +72,12 @@ export function buildFindings(input) {
   if (tree.workflows === 0) f.testing.push({ tag: 'noci', text: 'No CI, so nothing runs the tests on each push' });
 
   // ---- architecture
-  for (const g of giantFiles.slice(0, 2)) f.architecture.push({ tag: 'giant', text: `${g.path} is ${g.kb} KB in one file`, file: g.path, kb: g.kb });
+  for (const g of giantFiles.slice(0, 2)) {
+    f.architecture.push({
+      tag: 'giant', file: g.path, kb: g.kb, lines: g.lines,
+      text: g.lines ? `${g.path} is ${g.lines.toLocaleString('en-US')} lines long in one file` : `${g.path} is ${g.kb} KB in one file`,
+    });
+  }
   if (busiestDir && busiestDir.count > 40) {
     f.architecture.push({ tag: 'crowd', text: `${busiestDir.dir} holds ${busiestDir.count} source files in one folder`, file: busiestDir.dir, n: busiestDir.count });
   }
@@ -84,7 +89,7 @@ export function buildFindings(input) {
     f.documentation.push({ tag: 'silent', text: `${p.path} has ${p.codeLines} lines and not one comment`, file: p.path, lines: p.codeLines });
   }
   if (!readme.words) f.documentation.push({ tag: 'noreadme', text: 'There is no README' });
-  else if (readme.words < 100) f.documentation.push({ tag: 'shortreadme', text: `The README is only ${readme.words} words long`, words: readme.words });
+  else if (readme.words < 100) f.documentation.push({ tag: 'shortreadme', text: `The README is only ${plural(readme.words, 'word')} long`, words: readme.words });
   if (readme.words && !readme.hasSetup) f.documentation.push({ tag: 'nosetup', text: 'The README never says how to install or run it' });
   if (tree.hasLicenseFile === false) f.documentation.push({ tag: 'nolicense', text: 'No LICENSE file, so nobody may legally reuse it' });
 

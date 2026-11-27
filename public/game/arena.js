@@ -4,7 +4,7 @@ import { describe, makeWeakSpotPicker } from './commentary.js';
 import { taunt } from './taunts.js';
 import { mulberry32 } from './battle.js';
 
-const DURATION = { open: 1500, hit: 950, crit: 1150, block: 950, dodge: 950, special: 1800, tired: 1200, lowhp: 1200, ko: 2400, decision: 2000, draw: 2000, standoff: 1300 };
+const DURATION = { open: 1500, hit: 950, crit: 1150, block: 950, dodge: 950, special: 1800, tired: 1200, lowhp: 1200, ko: 2400, decision: 2000, draw: 2000, standoff: 1300, break: 1300 };
 const IMPACT = 0.45; // share of an attack event at which the blow lands
 const ATTACKS = new Set(['hit', 'crit', 'block', 'dodge', 'special']);
 const ease = (t) => 1 - (1 - t) ** 3;
@@ -115,7 +115,7 @@ export class Arena {
   load(sim, ctx, seed) {
     this.live = false;
     this.sim = sim;
-    this.setNarration(ctx, seed);
+    this.setNarration({ ...ctx, parts: this.sim.parts || { a: [], b: [] } }, seed);
     this.narrateMore(sim.events);
     this.replay(false);
   }
@@ -127,7 +127,7 @@ export class Arena {
     this.live = true;
     this.onIdle = onIdle;
     this.sim = duel;
-    this.setNarration(ctx, seed);
+    this.setNarration({ ...ctx, parts: this.sim.parts || { a: [], b: [] } }, seed);
     this.narrateMore(duel.events);
     this.replay(false);
     this.startBtn.textContent = 'Ring the bell';
@@ -154,6 +154,8 @@ export class Arena {
     this.call.textContent = '';
     if (this.tauntEl) this.tauntEl.textContent = '';
     this.setHud({ a: this.sim.maxHp.a, b: this.sim.maxHp.b }, { a: 0, b: 0 });
+    this.armor = Object.fromEntries(['a', 'b'].map((s) => [s, (this.sim.parts?.[s] || []).map((p) => ({ id: p.id, kind: p.kind, max: p.durability, cracks: 0, broken: false }))]));
+    this.showArmor();
     this.round.textContent = 'Round 1';
     this.overlayText.textContent = '';
     this.startBtn.textContent = 'Start the fight';
@@ -230,6 +232,11 @@ export class Arena {
       this.tauntEl.textContent = '';
     }
     this.setHud(e.hp, e.meter);
+    if (e.part) {
+      const piece = this.armor[e.target].find((p) => p.id === e.part);
+      if (piece) { if (e.kind === 'break') piece.broken = true; else piece.cracks = Math.min(piece.max, piece.cracks + 1); }
+      this.showArmor();
+    }
     if (e.turn) this.round.textContent = `Round ${e.turn}`;
     this.onEvent?.(e, text);
   }
@@ -295,11 +302,24 @@ export class Arena {
     if (this.running) this.raf = requestAnimationFrame(this.frame);
   }
 
+  // HUD line under each health bar: what armour is left and how cracked.
+  showArmor() {
+    for (const s of ['a', 'b']) {
+      const el = this.root.querySelector('[data-armor="' + s + '"]');
+      if (!el) continue;
+      const pieces = this.armor?.[s] || [];
+      el.textContent = pieces.length
+        ? 'Armour: ' + pieces.map((p) => (p.broken ? p.kind + ' broken' : p.kind + ' ' + (p.max - p.cracks) + ' of ' + p.max)).join(', ')
+        : 'No breakable armour';
+    }
+  }
+
   spawn(e, line) {
     const now = performance.now();
     if (line?.weak) {
       this.effects = this.effects.filter((fx) => fx.type !== 'tag'); // one weak spot on show at a time
-      this.effects.push({ type: 'tag', side: e.target, text: line.weak.label, born: now, life: 1700 });
+      const label = e.kind === 'break' && line.weak.part ? line.weak.part[0].toUpperCase() + line.weak.part.slice(1) + ' broken' : line.weak.label;
+      this.effects.push({ type: 'tag', side: e.target, text: label, born: now, life: e.kind === 'break' ? 2200 : 1700 });
     }
     if (line?.taunt) {
       // A fighter says one thing at a time: the new line replaces the old bubble.
@@ -315,6 +335,10 @@ export class Arena {
       this.effects.push({ type: 'burst', x, y, big: e.kind === 'crit' || e.kind === 'special', blocked: e.kind === 'block', born: now, life: 420 });
       this.effects.push({ type: 'num', x, y: y - H * 0.12, text: String(e.damage), crit: e.kind === 'crit', born: now, life: 900 });
       if (e.kind === 'crit' || e.kind === 'special') this.effects.push({ type: 'shake', born: now, life: 260 });
+    }
+    if (e.kind === 'break') {
+      this.effects.push({ type: 'shatter', side: e.target, born: now, life: 800 });
+      this.effects.push({ type: 'shake', born: now, life: 300 });
     }
     if (e.kind === 'ko') {
       this.effects.push({ type: 'banner', text: 'KO', side: null, born: now, life: 2400 });
@@ -409,8 +433,8 @@ export class Arena {
       const [from, to, t] = P[s];
       drawFighter(ctx, {
         x: s === 'a' ? W * 0.36 : W * 0.64, ground, size, gap, facing: s === 'a' ? 1 : -1,
-        pose: blendPose(from, to, t), time, still: this.still, glow: glowFor(s),
-        colors: { ink: c.ink, ink2: c.ink2, paper: c.paper, corner: s === 'a' ? c.accent : c.muted },
+        pose: blendPose(from, to, t), time, still: this.still, glow: glowFor(s), armor: this.armor?.[s],
+        colors: { ink: c.ink, ink2: c.ink2, paper: c.paper, metal: c.ink2, corner: s === 'a' ? c.accent : c.muted },
       });
     }
 
@@ -495,6 +519,21 @@ export class Arena {
       ctx.fill();
       ctx.fillStyle = c.paper;
       ctx.fillText(fx.text, x, y + 1);
+    } else if (fx.type === 'shatter') {
+      // armour fragments flying off the defender
+      const x0 = fx.side === 'a' ? W * 0.36 : W * 0.64, y0 = H * 0.5;
+      ctx.globalAlpha = 1 - k;
+      ctx.fillStyle = c.ink2;
+      for (let i = 0; i < 10; i++) {
+        const ang = (i / 10) * Math.PI * 2 + i;
+        const d = (this.still ? 0.5 : ease(k)) * H * (0.12 + (i % 3) * 0.05);
+        const x = x0 + Math.cos(ang) * d, y = y0 + Math.sin(ang) * d + (this.still ? 0 : k * k * H * 0.1);
+        const s = H * 0.018;
+        ctx.beginPath();
+        ctx.moveTo(x, y - s); ctx.lineTo(x + s, y + s); ctx.lineTo(x - s, y + s * 0.6);
+        ctx.closePath();
+        ctx.fill();
+      }
     } else if (fx.type === 'bubble') {
       this.drawBubble(fx, k, W, H);
     }
