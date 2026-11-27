@@ -271,12 +271,28 @@ function startFight(data) {
   document.addEventListener('keydown', keyHandler);
 
   // Big screen: full screen on the fight alone (stands in for a headset or TV app).
+  // Where the browser refuses real full screen (iPhone Safari, some embedded or
+  // managed browsers), the fight fills the window instead.
   const full = root.querySelector('[data-full]');
-  if (document.fullscreenEnabled) {
-    full.hidden = false;
-    full.addEventListener('click', () => (document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen()).catch(() => {}));
-    root.addEventListener('fullscreenchange', () => { full.textContent = document.fullscreenElement ? 'Leave full screen' : 'Full screen'; });
-  }
+  const syncFull = () => {
+    const on = Boolean(document.fullscreenElement) || root.classList.contains('is-theatre');
+    full.textContent = on ? 'Leave full screen' : 'Full screen';
+  };
+  const leaveTheatre = () => { root.classList.remove('is-theatre'); syncFull(); };
+  full.hidden = false;
+  full.addEventListener('click', async () => {
+    if (document.fullscreenElement) return document.exitFullscreen().catch(() => {});
+    if (root.classList.contains('is-theatre')) return leaveTheatre();
+    try {
+      if (!document.fullscreenEnabled) throw new Error('unsupported');
+      await root.requestFullscreen();
+    } catch {
+      root.classList.add('is-theatre');
+      syncFull();
+    }
+  });
+  root.addEventListener('fullscreenchange', syncFull);
+  root.addEventListener('keydown', (e) => { if (e.key === 'Escape' && root.classList.contains('is-theatre')) leaveTheatre(); });
 
   // Sharing
   const status = root.querySelector('[data-share-status]');
@@ -343,7 +359,7 @@ function renderScores(data) {
         <summary>
           <span class="row__val row__val--a${va > vb ? ' is-lead' : ''}">${fmt(va)}</span>
           <span class="track track--a"><span class="fill fill--a" style="--v:${va / 10}"></span></span>
-          <span class="row__label"><span class="row__name">${esc(label)}${chevron}</span><span class="row__weight">${Math.round(weights[key] * 100)}% of the total</span></span>
+          <span class="row__label"><span class="row__name">${esc(label)}${chevron}</span><span class="row__weight">${weights[key] ? `${Math.round(weights[key] * 100)}% of the total` : 'Not counted by this judge'}</span></span>
           <span class="track track--b"><span class="fill fill--b" style="--v:${vb / 10}"></span></span>
           <span class="row__val row__val--b${vb > va ? ' is-lead' : ''}">${fmt(vb)}</span>
         </summary>
@@ -352,6 +368,7 @@ function renderScores(data) {
   }).join('');
 
   const statRows = (f) => config.params
+    .filter(({ stat }) => stat) // community is scored but never fights
     .map(({ stat, statLabel }) => `<dt>${esc(statLabel)}</dt><dd>${f[stat]}</dd>`).join('');
 
   $("#scores").innerHTML = `

@@ -7,12 +7,14 @@ import { fileURLToPath } from 'node:url';
 import { api, raw, mapLimit, GitHubError } from './github.js';
 import {
   parseRepo, classifyPath, extOf, LANG_BY_EXT, analyzeSource, duplicationPercent, findSecrets,
-  countDependencies, analyzeReadme, MANIFESTS, LOCKFILES,
+  countDependencies, analyzeReadme, MANIFESTS, LOCKFILES, detectTestKinds,
 } from './metrics.js';
+import { checkOutdated } from './outdated.js';
 import { scoreRepo, toFighter } from './scoring.js';
 
 const CACHE_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '.cache');
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const CACHE_VERSION = 2; // bump when the analysis gathers new facts
 const SAMPLE_SIZE = 20;
 const GOD_FILE_BYTES = 40_000;
 const DAY = 24 * 60 * 60 * 1000;
@@ -30,7 +32,7 @@ export function analyzeRepo(input, { fresh = false } = {}) {
 }
 
 async function run({ owner, repo }, key, fresh) {
-  const file = join(CACHE_DIR, `${key.replace('/', '__')}.json`);
+  const file = join(CACHE_DIR, `${key.replace('/', '__')}.v${CACHE_VERSION}.json`);
   if (!fresh) {
     try {
       const cached = JSON.parse(await readFile(file, 'utf8'));
@@ -64,6 +66,7 @@ function summarizeTree(entries) {
     langCounts[lang] = (langCounts[lang] || 0) + 1;
   }
   const manifest = MANIFESTS.find((m) => paths.has(m)) || null;
+  const primaryExt = Object.entries(langCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
   return {
     source, langCounts, manifest,
     summary: {
@@ -88,6 +91,8 @@ function summarizeTree(entries) {
       hasChangelog: has(/^(CHANGELOG|CHANGES|HISTORY|RELEASES)(\.[a-z]+)?$/i),
       hasDocsDir: has(/^(docs?|documentation|website)\//i),
       truncated: false,
+      primaryExt,
+      testKinds: detectTestKinds(tests.map((t) => t.path)),
     },
   };
 }
@@ -130,7 +135,7 @@ async function collect(owner, repo) {
   const branch = info.default_branch;
   const since = new Date(Date.now() - 90 * DAY).toISOString();
 
-  const [treeRes, readmeText, commits90, contributors, releases, tags, openIssues, closedIssues] = await Promise.all([
+  const [treeRes, readmeText, commits90, contributors, releases, tags, openIssues, closedIssues, runs] = await Promise.all([
     api(`/repos/${full}/git/trees/${encodeURIComponent(branch)}?recursive=1`, { allow404: true }),
     api(`/repos/${full}/readme`, { accept: 'application/vnd.github.raw+json', allow404: true }),
     count(`/repos/${full}/commits?since=${since}&per_page=100`),
@@ -139,6 +144,7 @@ async function collect(owner, repo) {
     count(`/repos/${full}/tags?per_page=1`),
     searchCount(`repo:${full} type:issue state:open`),
     searchCount(`repo:${full} type:issue state:closed`),
+    api(`/repos/${full}/actions/runs?branch=${encodeURIComponent(branch)}&status=completed&per_page=20&exclude_pull_requests=true`, { allow404: true }).catch(() => null),
   ]);
 
   const entries = treeRes?.tree || [];
@@ -153,7 +159,7 @@ async function collect(owner, repo) {
     .slice(0, 5);
 
   const texts = await mapLimit([...sample, ...configLike], 8, (f) => raw(full, branch, f.path).catch(() => null));
-  const agg = { files: 0, codeLines: 0, commentLines: 0, functions: 0, decisions: 0, longLines: 0, duplicationPct: 0, secrets: [] };
+  const agg = { files: 0, codeLines: 0, commentLines: 0, functions: 0, decisions: 0, longLines: 0, duplicationPct: 0, secrets: [], todos: 0, mixedIndentFiles: 0 };
   const codeTexts = [];
   texts.forEach((text, i) => {
     if (text == null) return;
@@ -169,24 +175,31 @@ async function collect(owner, repo) {
     agg.functions += r.functions;
     agg.decisions += r.decisions;
     agg.longLines += r.longLines;
+    agg.todos += r.todos;
+    if (r.mixedIndent) agg.mixedIndentFiles++;
     codeTexts.push(text);
   });
   agg.duplicationPct = duplicationPercent(codeTexts);
 
   const manifestText = manifest ? await raw(full, branch, manifest) : null;
+  const outdated = manifestText ? await checkOutdated(manifest, manifestText) : null;
+  const finished = (runs?.workflow_runs || []).filter((r) => ['success', 'failure', 'timed_out', 'startup_failure'].includes(r.conclusion));
+  const ci = finished.length ? { runs: finished.length, passed: finished.filter((r) => r.conclusion === 'success').length } : null;
   const daysSincePush = Math.max(0, Math.floor((Date.now() - Date.parse(info.pushed_at)) / DAY));
 
   const rawFacts = {
     sample: agg,
     tree: summary,
     readme: analyzeReadme(readmeText),
-    activity: { daysSincePush, commits90, contributors, hasReleases: releases > 0 || tags > 0, openIssues, closedIssues },
+    activity: { daysSincePush, commits90, contributors, hasReleases: releases > 0 || tags > 0, openIssues, closedIssues, ci },
     deps: {
       count: manifestText ? countDependencies(manifest, manifestText) : null,
       manifest,
+      outdated,
       license: info.license && info.license.spdx_id !== 'NOASSERTION' ? info.license.spdx_id : (summary.hasLicenseFile ? 'custom' : null),
     },
   };
+  rawFacts.community = { stars: info.stargazers_count, forks: info.forks_count };
   const { scores, evidence } = scoreRepo(rawFacts);
   const topLangs = Object.entries(langCounts).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([ext, n]) => ({ ext, files: n }));
 

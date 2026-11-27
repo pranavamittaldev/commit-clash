@@ -1,6 +1,18 @@
 # Commit Clash
 
-Put two GitHub repos in the ring. Each one is scored on seven parameters from real GitHub data. The scores become fighter stats, and the two repos fight as original anime-style characters.
+Put two GitHub repos in the ring. Each one is scored on eight parameters from real GitHub data. Seven of the scores become fighter stats, and the two repos fight. (The fighters are placeholder stick figures for now; original anime characters come later.)
+
+## Preview
+
+| The fight | The knockout |
+|---|---|
+| ![A critical hit, with commentary quoting the repo's code stats](docs/screenshots/fight.jpg) | ![Express knocks Flask out in round 12](docs/screenshots/ko.jpg) |
+| **Two players on one keyboard** | **The scores, with evidence** |
+| ![Player one has locked in a move; player two is still choosing](docs/screenshots/two-players.jpg) | ![Mirrored score bars with the evidence for code quality opened](docs/screenshots/tape.png) |
+
+The share card you can save as an image:
+
+![A 1200 by 630 result card: express 9.05 against flask 8.76, express wins by KO in round 12](docs/screenshots/card.png)
 
 ## Run it
 
@@ -18,17 +30,18 @@ About 8 GitHub API calls per repo, plus 20 source files sampled across the codeb
 
 | Parameter | Weight (balanced) | Fighter stat | Measured by |
 |---|---|---|---|
-| Code quality | 25% | Attack | branches per function (complexity), copy-pasted 5-line blocks, function length, lines over 120 chars |
-| Testing | 20% | Defense | test files ÷ source files, GitHub Actions workflows |
-| Architecture | 15% | Speed | share of files loose in the root, files over 40 KB, most files in one folder |
+| Code quality | 25% | Attack | branches per function (complexity), copy-pasted 5-line blocks, function length, lines over 120 chars, TODO/FIXME/HACK markers per 1,000 lines, files mixing tabs and spaces (not for Go) |
+| Testing | 20% | Defense | test files ÷ source files, GitHub Actions workflows, pass rate of the last 20 CI runs, unit, integration and end-to-end tests |
+| Architecture | 15% | Speed | share of files loose in the root (not counted for Go), files over 40 KB, most files in one folder |
 | Security | 15% | Guard | regex secret scan (AWS, GitHub, Slack, Google, Stripe, private keys, hard-coded credentials), committed `.env` and key files, lockfile, Dependabot or Renovate, SECURITY.md |
 | Documentation | 10% | Special | README words, setup section, code examples, LICENSE, CONTRIBUTING, CHANGELOG, docs folder, comment share |
 | Maintainability | 10% | HP | days since last push, commits in 90 days, contributors, releases, share of issues closed |
-| Dependencies | 5% | Stamina | dependency count from the manifest, lockfile, license |
+| Dependencies | 5% | Stamina | dependency count from the manifest, lockfile, license, share of up to 40 dependencies a major version behind on npm or PyPI |
+| Community | 0% (5% for "Picking a library") | none | stars and forks, on a log scale |
 
 There are three weight presets: Balanced, Picking a library and Hackathon judge. All thresholds are fixed bands, listed in `server/scoring.js`.
 
-**Dropped as too heavy for this project:** SonarCloud and CodeQL, real test coverage, benchmarks and outdated-version checks. All of them need the code cloned, built or run.
+**Dropped as too heavy for this project:** SonarCloud and CodeQL, real test coverage and benchmarks. All of them need the code cloned, built or run. Dependency coupling is dropped too.
 
 ## API
 
@@ -49,6 +62,6 @@ There are three weight presets: Balanced, Picking a library and Hackathon judge.
 
 1. **Done:** analyzer, scoring engine, API and compare page.
 2. **Done:** the fight: stat-driven battle engine, commentary, arena and placeholder fighters.
-3. **In progress:** two players on one device (secret Strike, Guard or Special picks with A/S/D and J/K/L or buttons, resolved by `public/game/duel.js`), full-screen spectator mode, a link that replays the exact fight (`&fight=N`), and a downloadable 1200×630 result card. The logic is unit-tested; checking it in a real browser is still to do.
+3. **Done:** two players on one device (secret Strike, Guard or Special picks with A/S/D and J/K/L or buttons, resolved by `public/game/duel.js`), full screen (filling the browser window where real full screen is refused), a link that replays the exact fight (`&fight=N`), a downloadable 1200×630 result card, and the second round of parameters above (TODO markers, indentation, CI pass rate, kinds of tests, outdated dependencies, community, the Go rule).
 4. The hard parts: online rooms across devices, phones as controllers joined by QR code (touch pad, plus tilt where the browser allows it), and an OSV lookup of known-vulnerable dependency versions.
 5. On request: the real anime characters, swapped in through `fighters.js`.

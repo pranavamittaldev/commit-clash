@@ -86,14 +86,18 @@ export async function drawCard(o) {
   ctx.fillStyle = c.ink;
   ctx.fillText(o.totals.b.toFixed(2), W - PAD, 215);
 
-  // headline
+  // headline: shrink to fit between the two totals before ever truncating
   ctx.textAlign = 'center';
-  ctx.font = `400 40px ${c.display}`;
   ctx.fillStyle = c.ink;
-  ctx.fillText(fit(ctx, o.headline, W - PAD * 2 - 380), W / 2, 205);
+  const room = W - PAD * 2 - 400;
+  let size = 40;
+  do {
+    ctx.font = `400 ${size}px ${c.display}`;
+  } while (ctx.measureText(o.headline).width > room && --size > 22);
+  ctx.fillText(fit(ctx, o.headline, room), W / 2, 200);
 
   // the tale of the tape
-  const top = 262, rowH = 44, labelW = 220, valW = 56;
+  const top = 250, rowH = 42, labelW = 220, valW = 56;
   const barW = (W - PAD * 2 - labelW - valW * 2) / 2;
   o.params.forEach(({ key, label }, i) => {
     const y = top + i * rowH;

@@ -36,6 +36,7 @@ const healthy = {
   readme: { words: 900, hasSetup: true, hasCodeBlock: true },
   activity: { daysSincePush: 3, commits90: 80, contributors: 25, hasReleases: true, openIssues: 40, closedIssues: 400 },
   deps: { count: 18, manifest: 'package.json', license: 'MIT' },
+  community: { stars: 50000, forks: 5000 },
 };
 
 const neglected = {
@@ -44,6 +45,7 @@ const neglected = {
   readme: { words: 0, hasSetup: false, hasCodeBlock: false },
   activity: { daysSincePush: 900, commits90: 0, contributors: 1, hasReleases: false, openIssues: 30, closedIssues: 2 },
   deps: { count: 140, manifest: 'package.json', license: null },
+  community: { stars: 2, forks: 0 },
 };
 
 test('scoreRepo rates a healthy repo high and a neglected one low on every parameter', () => {

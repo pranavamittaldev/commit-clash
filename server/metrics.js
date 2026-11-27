@@ -95,11 +95,17 @@ export function analyzeSource(text, lang = 'js') {
   const hashComments = HASH_COMMENT_LANGS.has(lang);
   let inBlock = false;      // /* ... */
   let inDoc = null;         // python """ or '''
-  let commentLines = 0, codeLines = 0, longLines = 0;
+  let commentLines = 0, codeLines = 0, longLines = 0, todos = 0;
+  let tabIndent = false, spaceIndent = false;
   const code = [];
 
   for (const raw of lines) {
     if (raw.length > 120) longLines++;
+    todos += (raw.match(/\b(?:TODO|FIXME|HACK|XXX)\b/g) || []).length;
+    if (!/^\s*\*/.test(raw)) {           // skip the " * " lines of block comments
+      if (/^\t+\S/.test(raw)) tabIndent = true;
+      else if (/^ {2,}\S/.test(raw)) spaceIndent = true;
+    }
     const t = raw.trim();
     if (!t) continue;
 
@@ -131,7 +137,52 @@ export function analyzeSource(text, lang = 'js') {
   const codeText = code.join('\n');
   const decisions = (codeText.match(DECISIONS[lang] || DECISIONS.default) || []).length;
   const functions = countMatches(codeText, FUNCTIONS[lang] || FUNCTIONS.c);
-  return { codeLines, commentLines, longLines, decisions, functions };
+  // gofmt indents with tabs and aligns with spaces, so Go is never "mixed"
+  return { codeLines, commentLines, longLines, decisions, functions, todos, mixedIndent: lang !== 'go' && tabIndent && spaceIndent };
+}
+
+// ---------- kinds of tests ----------
+
+export function detectTestKinds(paths) {
+  const kinds = { unit: false, integration: false, e2e: false };
+  for (const p of paths) {
+    if (/(^|\/)(e2e|cypress|playwright)(\/|[._-])|\.e2e\./i.test(p)) kinds.e2e = true;
+    else if (/integration/i.test(p)) kinds.integration = true;
+    else kinds.unit = true;
+  }
+  return kinds;
+}
+
+// ---------- versions (for the outdated-dependency check) ----------
+
+function parseVer(spec) {
+  if (typeof spec !== 'string') return null;
+  const s = spec.trim();
+  if (!s || /^(\*|x|latest|next)$/i.test(s) || /^(workspace:|github:|git|https?:|file:|link:|npm:|portal:)/i.test(s) || s.includes('/')) return null;
+  const m = /(\d+)(?:\.(\d+))?/.exec(s);
+  return m ? { major: Number(m[1]), minor: m[2] === undefined ? 0 : Number(m[2]) } : null;
+}
+
+export function declaredMajor(spec) {
+  const v = parseVer(spec);
+  return v ? v.major : null;
+}
+
+// True when the newest release is a major version past what the repo asks for.
+// Below 1.0, a minor bump counts as a major one (semver treats it that way).
+export function isMajorBehind(spec, latest) {
+  const d = parseVer(spec), l = parseVer(latest);
+  if (!d || !l) return false;
+  if (l.major > d.major) return true;
+  return d.major === 0 && l.major === 0 && l.minor > d.minor;
+}
+
+export function parseRequirement(line) {
+  const t = line.trim();
+  if (!t || t.startsWith('#') || t.startsWith('-')) return null;
+  const m = /^([A-Za-z0-9._-]+)(?:\[[^\]]*\])?\s*((?:==|>=|<=|~=|!=|>|<)[^;#\s]*(?:\s*,\s*[^;#\s]+)*)/.exec(t);
+  if (!m) return null;
+  return { name: m[1], spec: m[2].startsWith('==') ? m[2].slice(2) : m[2] };
 }
 
 // ---------- duplication ----------

@@ -1,6 +1,9 @@
-// Turns raw repo facts into seven 1-10 scores, a weighted total and fighter stats.
+// Turns raw repo facts into eight 1-10 scores, a weighted total and fighter stats.
 // Every score carries plain-English evidence so the battle commentary (and the
 // person reading the result) can see why.
+//
+// Raw fields added after the first release (todos, mixedIndentFiles, testKinds,
+// primaryExt, ci, outdated, community) are optional, so older analyses still score.
 
 export const PARAMS = [
   { key: 'codeQuality', label: 'Code quality', stat: 'attack', statLabel: 'Attack' },
@@ -10,20 +13,21 @@ export const PARAMS = [
   { key: 'documentation', label: 'Documentation', stat: 'special', statLabel: 'Special' },
   { key: 'maintainability', label: 'Maintainability', stat: 'hp', statLabel: 'HP' },
   { key: 'dependencies', label: 'Dependencies', stat: 'stamina', statLabel: 'Stamina' },
+  { key: 'community', label: 'Community', stat: null, statLabel: null }, // popularity: shown, never fights
 ];
 
 export const WEIGHT_PRESETS = {
   balanced: {
     label: 'Balanced',
-    weights: { codeQuality: 0.25, testing: 0.2, architecture: 0.15, security: 0.15, documentation: 0.1, maintainability: 0.1, dependencies: 0.05 },
+    weights: { codeQuality: 0.25, testing: 0.2, architecture: 0.15, security: 0.15, documentation: 0.1, maintainability: 0.1, dependencies: 0.05, community: 0 },
   },
   library: {
     label: 'Picking a library',
-    weights: { codeQuality: 0.15, testing: 0.2, architecture: 0.1, security: 0.2, documentation: 0.1, maintainability: 0.2, dependencies: 0.05 },
+    weights: { codeQuality: 0.15, testing: 0.2, architecture: 0.05, security: 0.2, documentation: 0.1, maintainability: 0.2, dependencies: 0.05, community: 0.05 },
   },
   hackathon: {
     label: 'Hackathon judge',
-    weights: { codeQuality: 0.3, testing: 0.1, architecture: 0.2, security: 0.1, documentation: 0.2, maintainability: 0.05, dependencies: 0.05 },
+    weights: { codeQuality: 0.3, testing: 0.1, architecture: 0.2, security: 0.1, documentation: 0.2, maintainability: 0.05, dependencies: 0.05, community: 0 },
   },
 };
 
@@ -51,7 +55,14 @@ export const thresholds = {
   contributors: (n) => (n >= 10 ? 10 : n >= 5 ? 8 : n >= 2 ? 6 : 3),
   issueCloseRatio: (r) => (r === null ? 7 : r >= 0.8 ? 10 : r >= 0.6 ? 8 : r >= 0.4 ? 6 : r >= 0.2 ? 4 : 2),
   depCount: (n) => (n === null ? 8 : n <= 10 ? 10 : n <= 30 ? 8 : n <= 60 ? 6 : n <= 100 ? 4 : 3),
+  todoPerKloc: (n) => (n <= 1 ? 10 : n <= 3 ? 8 : n <= 6 ? 6 : n <= 10 ? 4 : 2),
+  mixedIndentShare: (s) => (s === 0 ? 10 : s <= 0.1 ? 8 : s <= 0.25 ? 6 : 4),
+  outdatedShare: (s) => (s === 0 ? 10 : s <= 0.1 ? 8 : s <= 0.25 ? 6 : s <= 0.5 ? 4 : 2),
+  // log scale: 10 stars is a start, 1,000 is solid, 50,000+ is famous
+  community: (stars, forks) => Math.min(10, Math.max(1, (1 + 1.8 * Math.log10(stars + 1) + 1 + 2.2 * Math.log10(forks + 1)) / 2)),
 };
+
+const compact = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
 
 function scoreCodeQuality({ sample }) {
   if (!sample.files) return { score: 5, evidence: ['No source files to sample, so code quality sits at a neutral 5'] };
@@ -61,40 +72,57 @@ function scoreCodeQuality({ sample }) {
   const longPct = (sample.longLines / Math.max(1, sample.codeLines)) * 100;
   const cx = thresholds.complexity(avgComplexity);
   const dup = thresholds.duplication(sample.duplicationPct);
-  const readability = mean([thresholds.longLinePct(longPct), thresholds.functionLength(avgFnLen)]);
-  return {
-    score: mean([cx, dup, readability]),
-    evidence: [
-      `Average complexity about ${round1(avgComplexity)} branches per function across ${plural(sample.files, 'sampled file')}`,
-      `${round1(sample.duplicationPct)}% of sampled lines are copy-pasted blocks`,
-      `Functions run about ${Math.round(avgFnLen)} lines on average; ${round1(longPct)}% of lines are over 120 characters`,
-    ],
-  };
+  const readParts = [thresholds.longLinePct(longPct), thresholds.functionLength(avgFnLen)];
+  const evidence = [
+    `Average complexity about ${round1(avgComplexity)} branches per function across ${plural(sample.files, 'sampled file')}`,
+    `${round1(sample.duplicationPct)}% of sampled lines are copy-pasted blocks`,
+    `Functions run about ${Math.round(avgFnLen)} lines on average; ${round1(longPct)}% of lines are over 120 characters`,
+  ];
+  if (sample.todos != null) {
+    const perK = sample.todos / Math.max(0.001, sample.codeLines / 1000);
+    readParts.push(thresholds.todoPerKloc(perK));
+    evidence.push(sample.todos ? `${plural(sample.todos, 'TODO or FIXME marker')} (${round1(perK)} per 1,000 lines)` : 'No TODO or FIXME markers left in sampled code');
+  }
+  if (sample.mixedIndentFiles != null) {
+    readParts.push(thresholds.mixedIndentShare(sample.mixedIndentFiles / sample.files));
+    evidence.push(sample.mixedIndentFiles ? `${sample.mixedIndentFiles} of ${sample.files} sampled files mix tabs and spaces` : 'Indentation is consistent in every sampled file');
+  }
+  return { score: mean([cx, dup, mean(readParts)]), evidence };
 }
 
-function scoreTesting({ tree }) {
+function scoreTesting({ tree, activity }) {
   const ratio = tree.testFiles / Math.max(1, tree.sourceFiles);
   let score = thresholds.testRatio(ratio, tree.testFiles);
   if (tree.workflows > 0) score += 1;
-  return {
-    score,
-    evidence: [
-      tree.testFiles === 0
-        ? 'No test files found'
-        : `${plural(tree.testFiles, 'test file')} for ${plural(tree.sourceFiles, 'source file')} (${pct(ratio)})`,
-      tree.workflows > 0 ? `CI: ${plural(tree.workflows, 'GitHub Actions workflow')}` : 'No CI workflows found',
-    ],
-  };
+  const evidence = [
+    tree.testFiles === 0
+      ? 'No test files found'
+      : `${plural(tree.testFiles, 'test file')} for ${plural(tree.sourceFiles, 'source file')} (${pct(ratio)})`,
+    tree.workflows > 0 ? `CI: ${plural(tree.workflows, 'GitHub Actions workflow')}` : 'No CI workflows found',
+  ];
+  const ci = activity?.ci;
+  if (ci && ci.runs >= 3) {
+    const rate = ci.passed / ci.runs;
+    if (rate < 0.5) score -= 2;
+    else if (rate < 0.8) score -= 1;
+    evidence.push(`${ci.passed} of the last ${ci.runs} CI runs passed`);
+  }
+  const kinds = tree.testKinds ? Object.entries(tree.testKinds).filter(([, on]) => on).map(([k]) => (k === 'e2e' ? 'end-to-end' : k)) : [];
+  if (kinds.length >= 2) score += 0.5;
+  if (kinds.length) evidence.push(`Kinds of tests: ${kinds.join(', ')}`);
+  return { score, evidence };
 }
 
 function scoreArchitecture({ tree }) {
   const total = tree.sourceFiles;
   const rootFrac = tree.rootSourceFiles / Math.max(1, total);
   const godShare = tree.godFiles / Math.max(1, total);
+  const isGo = tree.primaryExt === 'go';
   return {
-    score: mean([thresholds.rootFraction(rootFrac, total), thresholds.godFileShare(godShare), thresholds.crowding(tree.maxFilesInDir)]),
+    score: mean([isGo ? 10 : thresholds.rootFraction(rootFrac, total), thresholds.godFileShare(godShare), thresholds.crowding(tree.maxFilesInDir)]),
     evidence: [
-      total < 6 ? `Small codebase: ${plural(total, 'source file')}` : `${pct(rootFrac)} of source files sit loose in the root folder`,
+      isGo ? 'Go keeps its main package in the root folder, so root files are not counted against it'
+        : total < 6 ? `Small codebase: ${plural(total, 'source file')}` : `${pct(rootFrac)} of source files sit loose in the root folder`,
       tree.godFiles ? `${plural(tree.godFiles, 'giant file')} over 40 KB` : 'No giant files over 40 KB',
       `The busiest folder holds ${plural(tree.maxFilesInDir, 'source file')}`,
     ],
@@ -162,12 +190,29 @@ function scoreDependencies({ deps, tree }) {
   if (tree.hasManifest) { parts.push(tree.hasLockfile ? 10 : 5); evidence.push(tree.hasLockfile ? 'Versions pinned by a lockfile' : 'No lockfile'); }
   parts.push(deps.license ? 10 : 3);
   evidence.push(deps.license ? `License: ${deps.license}` : 'No license, so nobody may legally reuse it');
+  const old = deps.outdated;
+  if (old && old.checked > 0) {
+    parts.push(thresholds.outdatedShare(old.behind / old.checked));
+    evidence.push(old.behind
+      ? `${old.behind} of ${old.checked} checked dependencies ${old.behind === 1 ? "is" : "are"} a major version or more behind (${old.names.slice(0, 3).join(', ')}${old.behind > 3 ? ' and more' : ''})`
+      : `All ${old.checked} checked dependencies are on their latest major version`);
+  }
   return { score: mean(parts), evidence };
+}
+
+function scoreCommunity({ community }) {
+  if (!community) return { score: 5, evidence: ['No popularity data, so community sits at a neutral 5'] };
+  const { stars, forks } = community;
+  return {
+    score: thresholds.community(stars, forks),
+    evidence: [`${compact(stars)} ${stars === 1 ? 'star' : 'stars'} and ${compact(forks)} ${forks === 1 ? 'fork' : 'forks'}`],
+  };
 }
 
 const SCORERS = {
   codeQuality: scoreCodeQuality, testing: scoreTesting, architecture: scoreArchitecture, security: scoreSecurity,
   documentation: scoreDocumentation, maintainability: scoreMaintainability, dependencies: scoreDependencies,
+  community: scoreCommunity,
 };
 
 export function scoreRepo(raw) {
@@ -181,7 +226,7 @@ export function scoreRepo(raw) {
 }
 
 export function weightedTotal(scores, weights) {
-  return round2(PARAMS.reduce((s, { key }) => s + (weights[key] || 0) * scores[key], 0));
+  return round2(PARAMS.reduce((s, { key }) => s + (weights[key] ? weights[key] * (scores[key] ?? 0) : 0), 0));
 }
 
 export function toFighter(scores) {

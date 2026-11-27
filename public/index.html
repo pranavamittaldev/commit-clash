@@ -66,16 +66,17 @@
       <table class="method__table">
         <thead><tr><th scope="col">Parameter</th><th scope="col">Becomes</th><th scope="col">What is measured</th></tr></thead>
         <tbody>
-          <tr><th scope="row">Code quality</th><td>Attack</td><td>Branches per function, copy-pasted blocks, function length, over-long lines</td></tr>
-          <tr><th scope="row">Testing</th><td>Defense</td><td>Test files per source file, CI workflows</td></tr>
-          <tr><th scope="row">Architecture</th><td>Speed</td><td>Files loose in the root, giant files, crowded folders</td></tr>
+          <tr><th scope="row">Code quality</th><td>Attack</td><td>Branches per function, copy-pasted blocks, function length, over-long lines, TODO and FIXME markers, mixed tabs and spaces</td></tr>
+          <tr><th scope="row">Testing</th><td>Defense</td><td>Test files per source file, CI workflows, how many recent CI runs passed, unit, integration and end-to-end tests</td></tr>
+          <tr><th scope="row">Architecture</th><td>Speed</td><td>Files loose in the root (not counted for Go), giant files, crowded folders</td></tr>
           <tr><th scope="row">Security</th><td>Guard</td><td>Secret scan of sampled files, committed key and .env files, lockfile, Dependabot, security policy</td></tr>
           <tr><th scope="row">Documentation</th><td>Special</td><td>README length, setup steps, examples, license and contributing files, comment share</td></tr>
           <tr><th scope="row">Maintainability</th><td>HP</td><td>Last push, commits in 90 days, contributors, releases, share of issues closed</td></tr>
-          <tr><th scope="row">Dependencies</th><td>Stamina</td><td>How many, whether locked, whether licensed</td></tr>
+          <tr><th scope="row">Dependencies</th><td>Stamina</td><td>How many, whether locked, whether licensed, how many are a major version behind on npm or PyPI</td></tr>
+          <tr><th scope="row">Community</th><td>Not in the fight</td><td>Stars and forks; only the library judge counts it</td></tr>
         </tbody>
       </table>
-      <p class="method__note">Left out on purpose: test coverage, benchmarks and deep static analysis, which all need the code cloned and run.</p>
+      <p class="method__note">Left out on purpose: test coverage, benchmarks and deep static analysis, which all need the code cloned and run. A check for dependencies with known security holes comes later.</p>
     </section>
   </main>
 
