@@ -258,6 +258,24 @@ export function duplicationPercent(texts) {
   return duplicateBlocks(texts.map((text, i) => ({ path: String(i), text }))).percent;
 }
 
+// ---------- which extra files the secret scan reads ----------
+
+const BINARY_EXT = /\.(png|jpe?g|gif|ico|svg|webp|bmp|tiff?|psd|woff2?|ttf|otf|eot|zip|gz|tgz|bz2|xz|7z|rar|pdf|mp[34]|mov|avi|webm|wav|ogg|flac|exe|dll|so|dylib|jar|class|pyc|o|a|bin|wasm|lockb|sqlite|db)$/i;
+const SUSPICIOUS_NAME = /(key|secret|cred|token|passw|auth|\.env|\.pem|config|settings|\.npmrc|\.pypirc|\.netrc|id_rsa|\.p12)/i;
+// Places that show sample keys on purpose: documentation, examples, test fixtures.
+const SHOWCASE = /(^|\/)(docs?|documentation|examples?|samples?|demos?|tests?|__tests__|spec|fixtures?|testdata)\/|\.(md|mdx|rst|adoc)$/i;
+
+// Beyond the sampled code, secrets hide in small text files of every kind: an
+// extensionless "keys", a .env, a settings.yml. Scan up to `max` of them,
+// suspicious names first, skipping binaries, vendored folders and big files.
+export function secretScanTargets(blobs, alreadyRead, max = 40) {
+  return blobs
+    .filter((b) => b.type === 'blob' && b.size > 0 && b.size <= 100_000 && !alreadyRead.has(b.path))
+    .filter((b) => !BINARY_EXT.test(b.path) && !SHOWCASE.test(b.path) && classifyPath(b.path) !== 'ignored' && !LOCKFILES.includes(b.path.split('/').pop()))
+    .sort((x, y) => Number(SUSPICIOUS_NAME.test(y.path.split('/').pop())) - Number(SUSPICIOUS_NAME.test(x.path.split('/').pop())) || x.size - y.size)
+    .slice(0, max);
+}
+
 // ---------- source files with no test ----------
 
 const NOT_WORTH_A_TEST = new Set(['index', 'main', '__init__', '__main__', 'mod', 'lib', 'setup', 'conftest', 'types', 'constants', 'config', 'version', 'globals']);
@@ -270,8 +288,13 @@ export function untestedFiles(sources, testPaths, n = 3) {
   const tested = new Set(testPaths.map((p) => stemOf(p)
     .replace(/^test_/i, '').replace(/_test$/i, '').replace(/[._-](test|spec|e2e)$/i, '').replace(/Tests?$/, '')
     .toLowerCase()));
-  const eligible = sources.filter((s) => s.size >= 1000 && !NOT_WORTH_A_TEST.has(stemOf(s.path).toLowerCase()));
-  const untested = eligible.filter((s) => !tested.has(stemOf(s.path).toLowerCase()));
+  const testStems = [...tested];
+  // A test named after the file, or containing its name (test_appctx covers ctx),
+  // counts: better to miss an untested file than to accuse a tested one.
+  const hasTest = (stem) => tested.has(stem) || (stem.length >= 3 && testStems.some((t) => t.includes(stem)));
+  const eligible = sources.filter((s) => s.size >= 1000 && !NOT_WORTH_A_TEST.has(stemOf(s.path).toLowerCase())
+    && !/(^|\/)(examples?|samples?|demos?|docs?|benchmarks?|bench|scripts?|tools?)\//i.test(s.path));
+  const untested = eligible.filter((s) => !hasTest(stemOf(s.path).toLowerCase()));
   if (!eligible.length || (eligible.length - untested.length) / eligible.length < 0.3) return [];
   return untested
     .sort((a, b) => b.size - a.size)

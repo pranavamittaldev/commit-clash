@@ -140,7 +140,7 @@ function scoreSecurity({ sample, tree }) {
     const kinds = [...new Set(sample.secrets.map((s) => s.kind))].join(', ');
     evidence.push(`Possible committed secrets: ${plural(sample.secrets.length, 'finding')} (${kinds})`);
   } else {
-    evidence.push(`No secrets found in ${plural(sample.files, 'scanned file')}`);
+    evidence.push(`No secrets found in ${plural(sample.secretFiles ?? sample.files, 'scanned file')}`);
   }
   if (tree.sensitiveFiles.length) {
     score -= 3;

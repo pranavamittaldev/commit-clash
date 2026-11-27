@@ -44,6 +44,30 @@ test('a lone test.js or tests.py counts as a test file', async () => {
   assert.equal(analyzeReadme('# Thing\n\nIt does things.\n').hasSetup, false);
 });
 
+test('the secret scan also covers small text files with no code extension, suspicious names first', async () => {
+  const { secretScanTargets } = await import('../server/metrics.js');
+  const blobs = [
+    { path: 'keys', size: 2740, type: 'blob' },
+    { path: 'new_key', size: 149, type: 'blob' },
+    { path: 'logo.png', size: 4000, type: 'blob' },
+    { path: 'node_modules/x/creds.txt', size: 100, type: 'blob' },
+    { path: 'data/huge.csv', size: 900000, type: 'blob' },
+    { path: 'notes.txt', size: 300, type: 'blob' },
+    { path: 'src/app.js', size: 3000, type: 'blob' },
+  ];
+  const t = secretScanTargets(blobs, new Set(['src/app.js'])).map((b) => b.path);
+  assert.deepEqual(t.slice(0, 2).sort(), ['keys', 'new_key']);
+  assert.ok(t.includes('notes.txt'));
+  for (const skip of ['logo.png', 'node_modules/x/creds.txt', 'data/huge.csv', 'src/app.js']) assert.ok(!t.includes(skip), skip);
+  // Documentation, examples and test fixtures show sample keys on purpose.
+  const docs = secretScanTargets([
+    { path: 'docs/config.rst', size: 900, type: 'blob' }, { path: 'README.md', size: 900, type: 'blob' },
+    { path: 'examples/app/settings.py', size: 300, type: 'blob' }, { path: 'tests/fixtures/key.pem', size: 300, type: 'blob' },
+    { path: 'deploy/secrets.yml', size: 300, type: 'blob' },
+  ], new Set()).map((b) => b.path);
+  assert.deepEqual(docs, ['deploy/secrets.yml']);
+});
+
 test('untestedFiles finds big source files with no matching test file', () => {
   const sources = [
     { path: 'src/router.js', size: 9000 }, { path: 'src/view.js', size: 4000 },
@@ -51,6 +75,11 @@ test('untestedFiles finds big source files with no matching test file', () => {
   ];
   const tests = ['test/view.test.js', 'tests/test_app.py', 'cmd/server_test.go'];
   assert.deepEqual(untestedFiles(sources, tests), ['src/router.js']);
+  // A test whose name contains the file's name counts (Flask's test_appctx.py covers ctx.py).
+  const flask = [{ path: 'src/flask/ctx.py', size: 15000 }, { path: 'src/flask/app.py', size: 60000 }, { path: 'src/flask/views.py', size: 6000 }];
+  assert.deepEqual(untestedFiles(flask, ['tests/test_appctx.py', 'tests/test_basic.py', 'tests/test_views.py', 'tests/test_app.py']), []);
+  // Example, demo and benchmark code is never accused of lacking tests.
+  assert.deepEqual(untestedFiles([...sources, { path: 'examples/mvc/lib/boot.js', size: 50000 }], tests), ['src/router.js']);
   // Tests named after features (Express style) match almost no file, so say nothing.
   const express = [{ path: 'lib/response.js', size: 30000 }, { path: 'lib/request.js', size: 12000 }, { path: 'lib/view.js', size: 4000 }];
   assert.deepEqual(untestedFiles(express, ['test/res.send.js', 'test/app.use.js', 'test/req.query.js']), []);

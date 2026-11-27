@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { api, raw, mapLimit, GitHubError } from './github.js';
 import {
   parseRepo, classifyPath, extOf, LANG_BY_EXT, analyzeSource, findSecrets,
-  countDependencies, analyzeReadme, MANIFESTS, LOCKFILES, detectTestKinds, duplicateBlocks, untestedFiles,
+  countDependencies, analyzeReadme, MANIFESTS, LOCKFILES, detectTestKinds, duplicateBlocks, untestedFiles, secretScanTargets,
 } from './metrics.js';
 import { checkOutdated } from './outdated.js';
 import { buildFindings } from './findings.js';
@@ -15,7 +15,7 @@ import { scoreRepo, toFighter } from './scoring.js';
 
 const CACHE_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '.cache');
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const CACHE_VERSION = 3; // bump when the analysis gathers new facts
+const CACHE_VERSION = 5; // bump when the analysis gathers new facts
 const SAMPLE_SIZE = 20;
 const GOD_FILE_BYTES = 40_000;
 const DAY = 24 * 60 * 60 * 1000;
@@ -156,20 +156,19 @@ async function collect(owner, repo) {
   const { source, tests, langCounts, manifest, summary, busiestDir, giantFiles } = summarizeTree(entries);
   summary.truncated = Boolean(treeRes?.truncated);
 
-  // Sample source files plus any config-looking files, for code metrics and the secret scan.
+  // Sampled source files feed the code metrics and the secret scan; up to 40
+  // more small text files of any kind (suspicious names first) feed the secret scan.
   const sample = pickSample(source);
-  const configLike = entries
-    .filter((e) => e.type === 'blob' && e.size < 50_000 && /(^|\/)(config|settings|secrets?|credentials)[^/]*\.(js|ts|py|json|ya?ml|rb|php|go)$/i.test(e.path) && classifyPath(e.path) !== 'ignored')
-    .filter((e) => !sample.includes(e))
-    .slice(0, 5);
+  const configLike = secretScanTargets(entries, new Set(sample.map((s) => s.path)));
 
   const texts = await mapLimit([...sample, ...configLike], 8, (f) => raw(full, branch, f.path).catch(() => null));
-  const agg = { files: 0, codeLines: 0, commentLines: 0, functions: 0, decisions: 0, longLines: 0, duplicationPct: 0, secrets: [], todos: 0, mixedIndentFiles: 0 };
+  const agg = { files: 0, codeLines: 0, commentLines: 0, functions: 0, decisions: 0, longLines: 0, duplicationPct: 0, secrets: [], todos: 0, mixedIndentFiles: 0, paths: [], linesRead: 0, secretFiles: 0 };
   const codeFiles = [];
   const perFile = [];
   texts.forEach((text, i) => {
     if (text == null) return;
     const entry = i < sample.length ? sample[i] : configLike[i - sample.length];
+    agg.secretFiles++;
     agg.secrets.push(...findSecrets(text, entry.path));
     if (i >= sample.length) return;
     const lines = text.split('\n');
@@ -185,6 +184,8 @@ async function collect(owner, repo) {
     if (r.mixedIndent) agg.mixedIndentFiles++;
     codeFiles.push({ path: entry.path, text });
     perFile.push({ path: entry.path, ...r });
+    agg.paths.push(entry.path);
+    agg.linesRead += lines.length;
   });
   const dup = duplicateBlocks(codeFiles);
   agg.duplicationPct = dup.percent;
