@@ -6,15 +6,16 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { api, raw, mapLimit, GitHubError } from './github.js';
 import {
-  parseRepo, classifyPath, extOf, LANG_BY_EXT, analyzeSource, duplicationPercent, findSecrets,
-  countDependencies, analyzeReadme, MANIFESTS, LOCKFILES, detectTestKinds,
+  parseRepo, classifyPath, extOf, LANG_BY_EXT, analyzeSource, findSecrets,
+  countDependencies, analyzeReadme, MANIFESTS, LOCKFILES, detectTestKinds, duplicateBlocks, untestedFiles,
 } from './metrics.js';
 import { checkOutdated } from './outdated.js';
+import { buildFindings } from './findings.js';
 import { scoreRepo, toFighter } from './scoring.js';
 
 const CACHE_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '.cache');
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const CACHE_VERSION = 2; // bump when the analysis gathers new facts
+const CACHE_VERSION = 3; // bump when the analysis gathers new facts
 const SAMPLE_SIZE = 20;
 const GOD_FILE_BYTES = 40_000;
 const DAY = 24 * 60 * 60 * 1000;
@@ -67,8 +68,12 @@ function summarizeTree(entries) {
   }
   const manifest = MANIFESTS.find((m) => paths.has(m)) || null;
   const primaryExt = Object.entries(langCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+  const busiest = [...perDir.entries()].sort((a, b) => b[1] - a[1])[0];
   return {
-    source, langCounts, manifest,
+    source, tests, langCounts, manifest,
+    busiestDir: busiest ? { dir: busiest[0] === '.' ? 'The root folder' : busiest[0], count: busiest[1] } : null,
+    giantFiles: source.filter((s) => s.size > GOD_FILE_BYTES).sort((a, b) => b.size - a.size).slice(0, 3)
+      .map((s) => ({ path: s.path, kb: Math.round(s.size / 1024) })),
     summary: {
       totalFiles: blobs.length,
       sourceFiles: source.length,
@@ -148,7 +153,7 @@ async function collect(owner, repo) {
   ]);
 
   const entries = treeRes?.tree || [];
-  const { source, langCounts, manifest, summary } = summarizeTree(entries);
+  const { source, tests, langCounts, manifest, summary, busiestDir, giantFiles } = summarizeTree(entries);
   summary.truncated = Boolean(treeRes?.truncated);
 
   // Sample source files plus any config-looking files, for code metrics and the secret scan.
@@ -160,7 +165,8 @@ async function collect(owner, repo) {
 
   const texts = await mapLimit([...sample, ...configLike], 8, (f) => raw(full, branch, f.path).catch(() => null));
   const agg = { files: 0, codeLines: 0, commentLines: 0, functions: 0, decisions: 0, longLines: 0, duplicationPct: 0, secrets: [], todos: 0, mixedIndentFiles: 0 };
-  const codeTexts = [];
+  const codeFiles = [];
+  const perFile = [];
   texts.forEach((text, i) => {
     if (text == null) return;
     const entry = i < sample.length ? sample[i] : configLike[i - sample.length];
@@ -177,14 +183,18 @@ async function collect(owner, repo) {
     agg.longLines += r.longLines;
     agg.todos += r.todos;
     if (r.mixedIndent) agg.mixedIndentFiles++;
-    codeTexts.push(text);
+    codeFiles.push({ path: entry.path, text });
+    perFile.push({ path: entry.path, ...r });
   });
-  agg.duplicationPct = duplicationPercent(codeTexts);
+  const dup = duplicateBlocks(codeFiles);
+  agg.duplicationPct = dup.percent;
 
   const manifestText = manifest ? await raw(full, branch, manifest) : null;
   const outdated = manifestText ? await checkOutdated(manifest, manifestText) : null;
   const finished = (runs?.workflow_runs || []).filter((r) => ['success', 'failure', 'timed_out', 'startup_failure'].includes(r.conclusion));
   const ci = finished.length ? { runs: finished.length, passed: finished.filter((r) => r.conclusion === 'success').length } : null;
+  const lastFail = finished.find((r) => r.conclusion !== 'success');
+  const ciFail = lastFail ? { name: lastFail.name || 'CI', date: String(lastFail.created_at || '').slice(0, 10) } : null;
   const daysSincePush = Math.max(0, Math.floor((Date.now() - Date.parse(info.pushed_at)) / DAY));
 
   const rawFacts = {
@@ -201,6 +211,22 @@ async function collect(owner, repo) {
   };
   rawFacts.community = { stars: info.stargazers_count, forks: info.forks_count };
   const { scores, evidence } = scoreRepo(rawFacts);
+  const findings = buildFindings({
+    perFile: perFile.map(({ path, codeLines, commentLines, functions, decisions, todoList, longest, mixedIndent }) =>
+      ({ path, codeLines, commentLines, functions, decisions, todoList, longest, mixedIndent })),
+    dupBlocks: dup.blocks,
+    secrets: agg.secrets,
+    sensitiveFiles: summary.sensitiveFiles,
+    untested: untestedFiles(source, tests.map((t) => t.path)),
+    giantFiles,
+    busiestDir,
+    rootLoose: summary.rootSourceFiles,
+    isGo: summary.primaryExt === 'go',
+    tree: summary,
+    readme: rawFacts.readme,
+    activity: { ...rawFacts.activity, ciFail },
+    outdated,
+  });
   const topLangs = Object.entries(langCounts).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([ext, n]) => ({ ext, files: n }));
 
   return {
@@ -212,6 +238,7 @@ async function collect(owner, repo) {
     raw: rawFacts,
     scores,
     evidence,
+    findings,
     fighter: toFighter(scores),
     analyzedAt: new Date().toISOString(),
   };

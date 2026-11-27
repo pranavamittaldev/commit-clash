@@ -35,7 +35,7 @@ export const LANG_BY_EXT = {
 const IGNORED_DIR = /(^|\/)(node_modules|vendor|vendors|third_party|third-party|external|dist|build|out|target|\.next|\.nuxt|coverage|__pycache__|\.venv|venv|env|bower_components|Pods|generated|\.yarn|site-packages|migrations)\//i;
 const IGNORED_FILE = /(\.min\.(js|css)$|\.d\.ts$|\.pb\.go$|_pb2\.py$|\.bundle\.js$|\.generated\.\w+$)/i;
 const TEST_DIR = /(^|\/)(tests?|__tests__|spec|specs|testing|e2e|cypress)\//i;
-const TEST_FILE = /([._-](test|spec|e2e)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py|rb|exs?)$|Tests?\.(java|kt|cs|swift)$|_spec\.rb$)/;
+const TEST_FILE = /([._-](test|spec|e2e)\.[a-z]+$|(^|\/)(tests?|specs?)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py|rb|exs?)$|Tests?\.(java|kt|cs|swift)$|_spec\.rb$)/;
 
 export function extOf(path) {
   const m = /\.([A-Za-z0-9]+)$/.exec(path);
@@ -98,31 +98,42 @@ export function analyzeSource(text, lang = 'js') {
   let commentLines = 0, codeLines = 0, longLines = 0, todos = 0;
   let tabIndent = false, spaceIndent = false;
   const code = [];
+  const todoList = [];
+  let longest = null;
 
-  for (const raw of lines) {
-    if (raw.length > 120) longLines++;
-    todos += (raw.match(/\b(?:TODO|FIXME|HACK|XXX)\b/g) || []).length;
+  lines.forEach((raw, idx) => {
+    if (raw.length > 120) {
+      longLines++;
+      if (!longest || raw.length > longest.length) longest = { line: idx + 1, length: raw.length };
+    }
+    const marks = raw.match(/\b(?:TODO|FIXME|HACK|XXX)\b/g);
+    if (marks) {
+      todos += marks.length;
+      const m = /\b(?:TODO|FIXME|HACK|XXX)\b(?:\([^)]*\))?[:\s-]*(.*)$/.exec(raw);
+      const text = (m ? m[1] : '').replace(/\*\/|-->|"""|'''/g, '').trim().slice(0, 60);
+      if (todoList.length < 5) todoList.push({ line: idx + 1, text });
+    }
     if (!/^\s*\*/.test(raw)) {           // skip the " * " lines of block comments
       if (/^\t+\S/.test(raw)) tabIndent = true;
       else if (/^ {2,}\S/.test(raw)) spaceIndent = true;
     }
     const t = raw.trim();
-    if (!t) continue;
+    if (!t) return;
 
-    if (inDoc) { commentLines++; if (t.includes(inDoc)) inDoc = null; continue; }
-    if (inBlock) { commentLines++; if (t.includes('*/')) inBlock = false; continue; }
+    if (inDoc) { commentLines++; if (t.includes(inDoc)) inDoc = null; return; }
+    if (inBlock) { commentLines++; if (t.includes('*/')) inBlock = false; return; }
 
     if (lang === 'py' && /^[rubfRUBF]?("""|''')/.test(t)) {
       commentLines++;
       const q = t.match(/("""|''')/)[1];
       if (t.indexOf(q, t.indexOf(q) + 3) === -1) inDoc = q;
-      continue;
+      return;
     }
-    if (t.startsWith('//') || (hashComments && t.startsWith('#')) || (lang === 'lua' && t.startsWith('--'))) { commentLines++; continue; }
+    if (t.startsWith('//') || (hashComments && t.startsWith('#')) || (lang === 'lua' && t.startsWith('--'))) { commentLines++; return; }
     if (t.startsWith('/*') || (t.startsWith('*') && !hashComments)) {
       commentLines++;
       if (t.startsWith('/*') && !t.includes('*/')) inBlock = true;
-      continue;
+      return;
     }
 
     codeLines++;
@@ -132,13 +143,13 @@ export function analyzeSource(text, lang = 'js') {
     c = c.replace(/\/\/.*$/, '');
     if (hashComments) c = c.replace(/#.*$/, '');
     code.push(c);
-  }
+  });
 
   const codeText = code.join('\n');
   const decisions = (codeText.match(DECISIONS[lang] || DECISIONS.default) || []).length;
   const functions = countMatches(codeText, FUNCTIONS[lang] || FUNCTIONS.c);
   // gofmt indents with tabs and aligns with spaces, so Go is never "mixed"
-  return { codeLines, commentLines, longLines, decisions, functions, todos, mixedIndent: lang !== 'go' && tabIndent && spaceIndent };
+  return { codeLines, commentLines, longLines, decisions, functions, todos, todoList, longest, mixedIndent: lang !== 'go' && tabIndent && spaceIndent };
 }
 
 // ---------- kinds of tests ----------
@@ -188,31 +199,84 @@ export function parseRequirement(line) {
 // ---------- duplication ----------
 
 const DUP_WINDOW = 5;
-const NOISE_LINE = /^(import\b|from\b|#include\b|using\b|package\b|require\(|const \w+ = require\(|[{}()[\];,]+$)/;
+// Lines that repeat across files without anyone copy-pasting logic: imports,
+// lone brackets, comments (licence headers above all) and 'use strict'.
+const NOISE_LINE = /^(import\b|from\b|#include\b|using\b|package\b|require\(|const \w+ = require\(|[{}()[\];,]+$|\/\/|\/\*|\*|#|"""|'''|['"]use strict['"];?$)/;
 
+// Lines that carry code, each with its original line number.
 function normalizedLines(text) {
-  return text.split(/\r?\n/).map((l) => l.trim().replace(/\s+/g, ' ')).filter((l) => l.length > 2 && !NOISE_LINE.test(l));
+  return text.split(/\r?\n/)
+    .map((l, i) => ({ t: l.trim().replace(/\s+/g, ' '), line: i + 1 }))
+    .filter((x) => x.t.length > 2 && !NOISE_LINE.test(x.t));
 }
 
-export function duplicationPercent(texts) {
-  const files = texts.map(normalizedLines);
-  const total = files.reduce((s, f) => s + f.length, 0);
-  if (!total) return 0;
+// Copy-pasted blocks of DUP_WINDOW or more lines, across or within files.
+// files: [{ path, text }]. Returns the share of duplicated lines and the
+// biggest blocks, with where each copy starts.
+export function duplicateBlocks(files) {
+  const norm = files.map((f) => normalizedLines(f.text));
+  const total = norm.reduce((s, f) => s + f.length, 0);
+  if (!total) return { percent: 0, blocks: [] };
   const seen = new Map(); // window key -> [[fileIdx, start], ...]
-  files.forEach((lines, fi) => {
+  norm.forEach((lines, fi) => {
     for (let i = 0; i + DUP_WINDOW <= lines.length; i++) {
-      const key = lines.slice(i, i + DUP_WINDOW).join('\n');
+      const key = lines.slice(i, i + DUP_WINDOW).map((x) => x.t).join('\n');
       if (!seen.has(key)) seen.set(key, []);
       seen.get(key).push([fi, i]);
     }
   });
-  const dup = files.map((f) => new Uint8Array(f.length));
+  const dup = norm.map((f) => new Uint8Array(f.length));
+  const pairs = [];
   for (const spots of seen.values()) {
     if (spots.length < 2) continue;
     for (const [fi, start] of spots) for (let k = 0; k < DUP_WINDOW; k++) dup[fi][start + k] = 1;
+    for (let k = 1; k < spots.length; k++) pairs.push([...spots[0], ...spots[k]]);
+  }
+  // The overlapping windows of one long block merge into one block.
+  pairs.sort((x, y) => x[0] - y[0] || x[2] - y[2] || x[1] - y[1] || x[3] - y[3]);
+  const runs = [];
+  for (const [fa, ia, fb, ib] of pairs) {
+    const prev = runs.at(-1);
+    if (prev && prev.fa === fa && prev.fb === fb && prev.ia + prev.run === ia && prev.ib + prev.run === ib) prev.run++;
+    else runs.push({ fa, ia, fb, ib, run: 1 });
   }
   const dupLines = dup.reduce((s, arr) => s + arr.reduce((a, b) => a + b, 0), 0);
-  return Math.round((dupLines / total) * 1000) / 10;
+  return {
+    percent: Math.round((dupLines / total) * 1000) / 10,
+    blocks: runs
+      .map((r) => ({
+        a: { path: files[r.fa].path, line: norm[r.fa][r.ia].line },
+        b: { path: files[r.fb].path, line: norm[r.fb][r.ib].line },
+        lines: DUP_WINDOW + r.run - 1,
+      }))
+      .sort((x, y) => y.lines - x.lines)
+      .slice(0, 5),
+  };
+}
+
+export function duplicationPercent(texts) {
+  return duplicateBlocks(texts.map((text, i) => ({ path: String(i), text }))).percent;
+}
+
+// ---------- source files with no test ----------
+
+const NOT_WORTH_A_TEST = new Set(['index', 'main', '__init__', '__main__', 'mod', 'lib', 'setup', 'conftest', 'types', 'constants', 'config', 'version', 'globals']);
+const stemOf = (path) => path.split('/').pop().replace(/\.[^.]+$/, '');
+
+// Source files (largest first) whose name never appears in any test file's name.
+// Only for repos that name tests after files: if fewer than 30% of files match a
+// test, the repo names tests some other way (by feature, say) and we say nothing.
+export function untestedFiles(sources, testPaths, n = 3) {
+  const tested = new Set(testPaths.map((p) => stemOf(p)
+    .replace(/^test_/i, '').replace(/_test$/i, '').replace(/[._-](test|spec|e2e)$/i, '').replace(/Tests?$/, '')
+    .toLowerCase()));
+  const eligible = sources.filter((s) => s.size >= 1000 && !NOT_WORTH_A_TEST.has(stemOf(s.path).toLowerCase()));
+  const untested = eligible.filter((s) => !tested.has(stemOf(s.path).toLowerCase()));
+  if (!eligible.length || (eligible.length - untested.length) / eligible.length < 0.3) return [];
+  return untested
+    .sort((a, b) => b.size - a.size)
+    .slice(0, n)
+    .map((s) => s.path);
 }
 
 // ---------- secrets (gitleaks-lite) ----------
@@ -322,7 +386,8 @@ export function analyzeReadme(text) {
   const words = (prose.match(/[A-Za-z][\w'-]*/g) || []).length;
   return {
     words,
-    hasSetup: /^#{1,4}.*\b(install|installation|getting started|setup|set up|usage|quick ?start|how to (use|run))\b/im.test(text),
+    hasSetup: /^#{1,4}.*\b(install|installation|getting started|setup|set up|usage|quick ?start|how to (use|run))\b/im.test(text)
+      || /\b(pip3?|npm|yarn|pnpm|bun|cargo|gem|composer|brew|go)\s+(install|add|get|i)\b/i.test(text),
     hasCodeBlock: /```|^ {4}\S/m.test(text),
   };
 }

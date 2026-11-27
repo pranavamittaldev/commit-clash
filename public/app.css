@@ -184,6 +184,8 @@ input[type="text"]:disabled { opacity: 0.55; cursor: not-allowed; }
 .call { min-height: 2lh; font-size: var(--text-lg); line-height: 1.4; max-width: 70ch; }
 .call[data-side="a"] { border-left: var(--rule-bar) solid var(--color-a); padding-left: var(--space-sm); }
 .call[data-side="b"] { border-left: var(--rule-bar) solid var(--color-b); padding-left: var(--space-sm); }
+.call__taunt { min-height: 1lh; margin-top: calc(-1 * var(--space-xs)); padding-left: calc(var(--rule-bar) + var(--space-sm)); font-size: var(--text-md); color: var(--color-ink-2); max-width: 70ch; }
+.call__taunt[data-side="a"] { color: var(--color-a-deep); }
 .fight__controls { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
 
 .seg--small label { min-height: 36px; }
@@ -214,6 +216,7 @@ input[type="text"]:disabled { opacity: 0.55; cursor: not-allowed; }
 .log summary:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .log ol { margin: 0; padding-left: var(--space-xl); max-height: 20rem; overflow-y: auto; display: grid; gap: var(--space-2xs); font-size: var(--text-sm); color: var(--color-ink-2); }
 .log li[data-side="a"]::marker { color: var(--color-a-deep); }
+.log .log__taunt { list-style: none; margin-left: calc(-1 * var(--space-sm)); color: var(--color-muted); }
 
 /* ---------- method ---------- */
 .method { display: grid; gap: var(--space-md); padding-top: var(--space-lg); border-top: var(--rule-bar) solid var(--color-ink); }

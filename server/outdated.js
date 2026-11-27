@@ -50,9 +50,14 @@ export async function checkOutdated(manifest, text) {
   const pinned = deps.filter((d) => declaredMajor(d.spec) !== null).slice(0, MAX_CHECKED);
   const results = await mapLimit(pinned, 8, async (d) => {
     const latest = await latestVersion(d);
-    return latest ? { name: d.name, behind: isMajorBehind(d.spec, latest) } : null;
+    return latest ? { name: d.name, spec: d.spec, latest, behind: isMajorBehind(d.spec, latest) } : null;
   });
   const checked = results.filter(Boolean);
   const behind = checked.filter((r) => r.behind);
-  return { checked: checked.length, behind: behind.length, names: behind.map((r) => r.name) };
+  return {
+    checked: checked.length,
+    behind: behind.length,
+    names: behind.map((r) => r.name),
+    details: behind.map(({ name, spec, latest }) => ({ name, spec, latest })),
+  };
 }

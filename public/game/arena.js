@@ -1,6 +1,7 @@
 // Plays a simulated bout on a canvas and keeps the HUD and commentary in step.
 import { drawFighter, blendPose } from './fighters.js';
-import { narrate } from './commentary.js';
+import { describe, makeWeakSpotPicker } from './commentary.js';
+import { taunt } from './taunts.js';
 import { mulberry32 } from './battle.js';
 
 const DURATION = { open: 1500, hit: 950, crit: 1150, block: 950, dodge: 950, special: 1800, tired: 1200, lowhp: 1200, ko: 2400, decision: 2000, draw: 2000, standoff: 1300 };
@@ -59,6 +60,7 @@ export class Arena {
     this.canvas = root.querySelector('[data-canvas]');
     this.ctx = this.canvas.getContext('2d');
     this.call = root.querySelector('[data-call]');
+    this.tauntEl = root.querySelector('[data-taunt]');
     this.log = root.querySelector('[data-log]');
     this.overlay = root.querySelector('[data-overlay]');
     this.overlayText = root.querySelector('[data-overlay-text]');
@@ -93,12 +95,28 @@ export class Arena {
     document.fonts?.load(`400 48px ${this.colors.display}`).then(() => this.draw(), () => {});
   }
 
+  // Commentary, the weak spot each blow exposed, and the trash talk, all worked
+  // out up front from seeded generators so a replay says exactly the same things.
+  setNarration(ctx, seed) {
+    this.names = ctx.names;
+    this.narrCtx = { ...ctx, pick: makeWeakSpotPicker(ctx), said: new Set() };
+    this.narrRng = mulberry32(seed ^ 0x9e3779b9);
+    this.tauntRng = mulberry32(seed ^ 0x51ed270b);
+    this.lines = [];
+  }
+
+  narrateMore(events) {
+    for (const e of events) {
+      const d = describe(e, this.narrCtx, this.narrRng);
+      this.lines.push({ text: d.text, weak: d.weak, taunt: taunt(e, this.narrCtx, this.tauntRng, d.weak) });
+    }
+  }
+
   load(sim, ctx, seed) {
     this.live = false;
     this.sim = sim;
-    this.names = ctx.names;
-    const rng = mulberry32(seed ^ 0x9e3779b9);
-    this.lines = sim.events.map((e) => narrate(e, ctx, rng));
+    this.setNarration(ctx, seed);
+    this.narrateMore(sim.events);
     this.replay(false);
   }
 
@@ -109,16 +127,14 @@ export class Arena {
     this.live = true;
     this.onIdle = onIdle;
     this.sim = duel;
-    this.names = ctx.names;
-    this.narrCtx = ctx;
-    this.narrRng = mulberry32(seed ^ 0x9e3779b9);
-    this.lines = duel.events.map((e) => narrate(e, ctx, this.narrRng));
+    this.setNarration(ctx, seed);
+    this.narrateMore(duel.events);
     this.replay(false);
     this.startBtn.textContent = 'Ring the bell';
   }
 
   push(events) {
-    for (const e of events) this.lines.push(narrate(e, this.narrCtx, this.narrRng));
+    this.narrateMore(events);
     if (this.waiting && events.length) {
       this.waiting = false;
       this.idx++;
@@ -136,6 +152,7 @@ export class Arena {
     this.effects = [];
     this.log.replaceChildren();
     this.call.textContent = '';
+    if (this.tauntEl) this.tauntEl.textContent = '';
     this.setHud({ a: this.sim.maxHp.a, b: this.sim.maxHp.b }, { a: 0, b: 0 });
     this.round.textContent = 'Round 1';
     this.overlayText.textContent = '';
@@ -194,15 +211,27 @@ export class Arena {
     if (i <= this.applied) return;
     this.applied = i;
     const e = this.sim.events[i];
+    const { text, taunt: talk } = this.lines[i];
     const li = document.createElement('li');
-    li.textContent = this.lines[i];
+    li.textContent = text;
     li.dataset.side = e.actor;
     this.log.append(li);
-    this.call.textContent = this.lines[i];
+    this.call.textContent = text;
     this.call.dataset.side = e.actor;
+    if (talk) {
+      const said = `${this.names[talk.side]}: “${talk.text}”`;
+      const tli = document.createElement('li');
+      tli.className = 'log__taunt';
+      tli.dataset.side = talk.side;
+      tli.textContent = said;
+      this.log.append(tli);
+      if (this.tauntEl) { this.tauntEl.textContent = said; this.tauntEl.dataset.side = talk.side; }
+    } else if (this.tauntEl && ['open', 'ko', 'decision', 'draw'].includes(e.kind)) {
+      this.tauntEl.textContent = '';
+    }
     this.setHud(e.hp, e.meter);
     if (e.turn) this.round.textContent = `Round ${e.turn}`;
-    this.onEvent?.(e, this.lines[i]);
+    this.onEvent?.(e, text);
   }
 
   finish() {
@@ -244,7 +273,7 @@ export class Arena {
     const commitAt = ATTACKS.has(e.kind) ? IMPACT : 0;
     if (this.applied < this.idx && this.t > commitAt) {
       this.apply(this.idx);
-      this.spawn(e);
+      this.spawn(e, this.lines[this.idx]);
     }
     if (this.t >= 1) {
       if (this.idx >= this.sim.events.length - 1) {
@@ -266,8 +295,17 @@ export class Arena {
     if (this.running) this.raf = requestAnimationFrame(this.frame);
   }
 
-  spawn(e) {
+  spawn(e, line) {
     const now = performance.now();
+    if (line?.weak) {
+      this.effects = this.effects.filter((fx) => fx.type !== 'tag'); // one weak spot on show at a time
+      this.effects.push({ type: 'tag', side: e.target, text: line.weak.label, born: now, life: 1700 });
+    }
+    if (line?.taunt) {
+      // A fighter says one thing at a time: the new line replaces the old bubble.
+      this.effects = this.effects.filter((fx) => !(fx.type === 'bubble' && fx.side === line.taunt.side));
+      this.effects.push({ type: 'bubble', side: line.taunt.side, text: line.taunt.text, born: now, life: 2900 });
+    }
     const { W, H } = this.dims();
     const defX = e.target === 'a' ? W * 0.36 : W * 0.64;
     const side = e.target === 'a' ? 1 : -1; // from the defender toward the attacker
@@ -278,7 +316,6 @@ export class Arena {
       this.effects.push({ type: 'num', x, y: y - H * 0.12, text: String(e.damage), crit: e.kind === 'crit', born: now, life: 900 });
       if (e.kind === 'crit' || e.kind === 'special') this.effects.push({ type: 'shake', born: now, life: 260 });
     }
-    if (e.kind === 'special') this.effects.push({ type: 'banner', text: 'Special', side: e.actor, born: now - 300, life: 1100 });
     if (e.kind === 'ko') {
       this.effects.push({ type: 'banner', text: 'KO', side: null, born: now, life: 2400 });
       this.effects.push({ type: 'shake', born: now, life: 400 });
@@ -441,7 +478,72 @@ export class Arena {
       ctx.strokeText(fx.text, x, y);
       ctx.fillStyle = fx.text === 'KO' ? c.accent : c.ink;
       ctx.fillText(fx.text, x, y);
+    } else if (fx.type === 'tag') {
+      // What the blow exposed, over the defender's head: "Security breached".
+      const fade = k > 0.75 ? (1 - k) / 0.25 : Math.min(1, k / 0.1);
+      ctx.globalAlpha = Math.max(0, fade);
+      const size = Math.max(12, Math.round(H * 0.034));
+      ctx.font = `700 ${size}px ${c.body}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const w = ctx.measureText(fx.text).width + size * 1.2, h = size * 1.8;
+      const x = Math.min(W - w / 2 - 4, Math.max(w / 2 + 4, fx.side === 'a' ? W * 0.36 : W * 0.64));
+      const y = H * 0.21 - (this.still ? 0 : ease(k) * H * 0.02); // above the damage number
+      ctx.fillStyle = c.ink;
+      ctx.beginPath();
+      ctx.roundRect(x - w / 2, y - h / 2, w, h, 3);
+      ctx.fill();
+      ctx.fillStyle = c.paper;
+      ctx.fillText(fx.text, x, y + 1);
+    } else if (fx.type === 'bubble') {
+      this.drawBubble(fx, k, W, H);
     }
     ctx.restore();
+  }
+
+  // A speech bubble in the speaker's top corner, its tail pointing at them.
+  drawBubble(fx, k, W, H) {
+    const ctx = this.ctx, c = this.colors;
+    ctx.globalAlpha = k > 0.85 ? (1 - k) / 0.15 : Math.min(1, k / 0.06);
+    const size = Math.max(12, Math.round(H * 0.036));
+    ctx.font = `500 ${size}px ${c.body}`;
+    const maxW = W * 0.34, pad = size * 0.7, lh = size * 1.3;
+    const words = `“${fx.text}”`.split(' ');
+    const lines = [];
+    let cur = '';
+    for (const word of words) {
+      const next = cur ? `${cur} ${word}` : word;
+      if (ctx.measureText(next).width > maxW - pad * 2 && cur) { lines.push(cur); cur = word; } else cur = next;
+    }
+    if (cur) lines.push(cur);
+    if (lines.length > 4) { lines.length = 4; lines[3] = `${lines[3].replace(/\s+\S*$/, '')}…`; }
+    const w = Math.min(maxW, Math.max(...lines.map((l) => ctx.measureText(l).width)) + pad * 2);
+    const h = lines.length * lh + pad * 1.4;
+    const left = fx.side === 'a';
+    const x = left ? W * 0.03 : W * 0.97 - w;
+    const y = H * 0.04;
+    const tipX = left ? W * 0.36 : W * 0.64, tipY = H * 0.3;
+    const baseX = Math.min(x + w - pad * 2, Math.max(x + pad * 2, tipX - (left ? 30 : -30)));
+    ctx.fillStyle = c.paper;
+    ctx.strokeStyle = left ? c.accent : c.ink;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath(); // the tail
+    ctx.moveTo(baseX - size * 0.5, y + h - 1);
+    ctx.lineTo(tipX, Math.min(tipY, y + h + size * 1.6));
+    ctx.lineTo(baseX + size * 0.5, y + h - 1);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(baseX - size * 0.5, y + h);
+    ctx.lineTo(tipX, Math.min(tipY, y + h + size * 1.6));
+    ctx.lineTo(baseX + size * 0.5, y + h);
+    ctx.stroke();
+    ctx.fillStyle = c.ink;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    lines.forEach((l, i) => ctx.fillText(l, x + pad, y + pad * 0.7 + i * lh));
   }
 }

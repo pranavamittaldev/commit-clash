@@ -6,7 +6,7 @@ Put two GitHub repos in the ring. Each one is scored on eight parameters from re
 
 | The fight | The knockout |
 |---|---|
-| ![A critical hit, with commentary quoting the repo's code stats](docs/screenshots/fight.jpg) | ![Express knocks Flask out in round 12](docs/screenshots/ko.jpg) |
+| ![Flask's special lands; a Messy code tag pops over Express and both fighters trade insults](docs/screenshots/fight.jpg) | ![Express knocks Flask out in round 12](docs/screenshots/ko.jpg) |
 | **Two players on one keyboard** | **The scores, with evidence** |
 | ![Player one has locked in a move; player two is still choosing](docs/screenshots/two-players.jpg) | ![Mirrored score bars with the evidence for code quality opened](docs/screenshots/tape.png) |
 
@@ -54,7 +54,8 @@ There are three weight presets: Balanced, Picking a library and Hackathon judge.
 `public/game/` holds four modules:
 
 - `battle.js`: a pure, seeded simulator. The same matchup always replays the same fight; Rematch changes the seed. HP comes from maintainability. Attack sets damage and crit chance. Defense soaks part of every hit. Speed decides who strikes first, dodges and extra attacks. Guard is the block chance. Special sets how fast the special meter fills (a double-damage move that can't be blocked). Stamina is how slowly the fighter tires. After 30 rounds the fight goes to a points decision.
-- `commentary.js`: one line per event. Blocks, dodges, crits, specials, tiring and hanging on quote the repo's real evidence: good moves quote strengths, bad moments quote weaknesses.
+- `commentary.js`: one line per event. Every blow that lands says **why**: one of the defender's located weak spots, weakest parameter first, such as "Security breached: Possible AWS access key in src/config.js at line 12" or "Messy code: 71 lines in src/flask/app.py at line 110 are copy-pasted in src/flask/sansio/app.py at line 62". A tag naming the parameter pops over the defender. Blocks, dodges and the rest quote the mover's strengths.
+- `taunts.js`: trash talk in speech bubbles, built from the other repo's real weak spots ("Last push 2779 days ago? Wake up, it's fight night.", "markupsafe >=2.1.1? My grandma runs 3.0.4.") plus stock developer insults. No line repeats within a fight until the options run out.
 - `arena.js`: canvas playback, HP and special meters, hit sparks, damage numbers, and Pause, Double speed, Skip and Rematch. It pauses when the tab is hidden and drops the motion under reduced-motion settings.
 - `fighters.js`: **placeholder** stick fighters. To add real characters, replace this file and keep `drawFighter()` and the pose names (idle, windup, strike, hit, block, dodge, charge, ko, win).
 

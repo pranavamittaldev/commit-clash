@@ -151,6 +151,7 @@ function fightHTML(data) {
         </div>
       </div>
       <p class="call" data-call aria-live="polite"></p>
+      <p class="call__taunt" data-taunt aria-live="polite"></p>
       <div class="pads" data-pads hidden>
         ${padHTML('a', names.a, ['A', 'S', 'D'])}
         ${padHTML('b', names.b, ['J', 'K', 'L'])}
@@ -184,6 +185,7 @@ function startFight(data) {
     names,
     scores: { a: data.a.scores, b: data.b.scores },
     evidence: { a: data.a.evidence, b: data.b.evidence },
+    findings: { a: data.a.findings || {}, b: data.b.findings || {} },
   };
   const pads = root.querySelector('[data-pads]');
   const speedBtn = root.querySelector('[data-speed]');

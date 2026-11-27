@@ -1,6 +1,11 @@
-// Turns a battle event into one line of ringside commentary. Where a move is
-// explained by a stat, the line quotes the real evidence behind that stat, so
-// the fight doubles as the code review.
+// Turns a battle event into one line of ringside commentary.
+//
+// Two kinds of "because":
+//  - a move that goes well quotes the mover's strength (a block quotes its
+//    security evidence, a special its documentation, and so on);
+//  - a blow that lands says why the defender got hurt: one of its located weak
+//    spots, weakest parameter first ("Security breached: Possible AWS access key
+//    in src/config.js at line 12").
 
 const PARAM_FOR = {
   crit: ['codeQuality', 'Code quality'],
@@ -9,11 +14,21 @@ const PARAM_FOR = {
   special: ['documentation', 'Documentation'],
   tired: ['dependencies', 'Dependencies'],
   lowhp: ['maintainability', 'Maintainability'],
-  soak: ['testing', 'Testing'],
 };
 
-// Moves that go well for the fighter quote strengths; moments that go badly quote weaknesses.
-const BAD_MOMENTS = new Set(['soak', 'tired']);
+// What a landed blow exposes, per parameter (mirrors server/findings.js).
+export const WEAK_LABELS = {
+  security: 'Security breached',
+  testing: 'No test cover',
+  codeQuality: 'Messy code',
+  architecture: 'Shaky structure',
+  documentation: 'Undocumented',
+  maintainability: 'Neglected',
+  dependencies: 'Stale dependency',
+};
+
+const BAD_MOMENTS = new Set(['tired']);
+const LANDS = new Set(['hit', 'crit', 'special']);
 
 const pick = (list, rng) => list[Math.floor(rng() * list.length) % list.length];
 const sentence = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);
@@ -36,44 +51,95 @@ function because(side, kind, ctx, rng) {
   return ` ${label}${score != null ? ` ${score}/10` : ''}: ${sentence(pick(items, rng))}`;
 }
 
-export function narrate(e, ctx, rng = Math.random) {
+// Hands out each side's weak spots in turn: the weakest parameter's first
+// finding, then the next weakest parameter's, and so on round the list, so a
+// fight walks through a repo's real problems instead of repeating one.
+export function makeWeakSpotPicker(ctx) {
+  const queues = {};
+  for (const side of ['a', 'b']) {
+    const findings = ctx.findings?.[side] || {};
+    const scores = ctx.scores?.[side] || {};
+    // Weakest parameter first; parameters that scored well still have real
+    // findings, so they join the rotation after the weak ones.
+    const order = Object.keys(WEAK_LABELS)
+      .filter((k) => findings[k]?.length)
+      .sort((x, y) => (scores[x] ?? 0) - (scores[y] ?? 0));
+    const seq = [];
+    const depth = Math.max(0, ...order.map((k) => findings[k].length));
+    for (let i = 0; i < depth; i++) for (const k of order) if (findings[k][i]) seq.push({ param: k, ...findings[k][i] });
+    queues[side] = { seq, next: 0 };
+  }
+  return (side) => {
+    const q = queues[side];
+    if (!q || !q.seq.length) return null;
+    const item = q.seq[q.next % q.seq.length];
+    q.next++;
+    return item;
+  };
+}
+
+function weakSpot(e, ctx) {
+  if (!LANDS.has(e.kind) || !ctx.pick) return null;
+  const spot = ctx.pick(e.target);
+  return spot ? { ...spot, label: WEAK_LABELS[spot.param] } : null; // keeps tag and data for the taunts
+}
+
+// The line for an event, plus the weak spot it exposed (if a blow landed).
+export function describe(e, ctx, rng = Math.random) {
   const X = ctx.names[e.actor];
   const Y = ctx.names[e.target];
+  const weak = weakSpot(e, ctx);
+  const why = weak ? ` ${weak.label}: ${sentence(weak.text)}` : '';
+  let text;
   switch (e.kind) {
     case 'open':
-      return `The bell. ${ctx.names.a} and ${ctx.names.b} meet in the middle.`;
+      text = `The bell. ${ctx.names.a} and ${ctx.names.b} meet in the middle.`;
+      break;
     case 'hit': {
-      const line = pick([
+      const lead = e.bonus ? `${X} is quicker and goes again. ` : '';
+      text = lead + pick([
         `${X} lands a hit for ${e.damage}.`,
         `${X} connects: ${e.damage} damage.`,
         `${X} catches ${Y} for ${e.damage}.`,
-      ], rng);
-      const lead = e.bonus ? `${X} is quicker and goes again. ` : '';
-      // A hard hit on a repo with thin tests gets called out.
-      const soft = (ctx.scores?.[e.target]?.testing ?? 10) < 5 && rng() < 0.6;
-      return lead + line + (soft ? ` Nothing to absorb it.${because(e.target, 'soak', ctx, rng)}` : '');
+      ], rng) + why;
+      break;
     }
     case 'crit':
-      return `${X} finds an opening: a critical hit for ${e.damage}.${because(e.actor, 'crit', ctx, rng)}`;
+      text = `${X} finds an opening: a critical hit for ${e.damage}.${why || because(e.actor, 'crit', ctx, rng)}`;
+      break;
     case 'block':
-      return `${Y} blocks most of it, taking ${e.damage}.${because(e.target, 'block', ctx, rng)}`;
+      text = `${Y} blocks most of it, taking ${e.damage}.${because(e.target, 'block', ctx, rng)}`;
+      break;
     case 'dodge':
-      return `${Y} slips the punch.${because(e.target, 'dodge', ctx, rng)}`;
+      text = `${Y} slips the punch.${because(e.target, 'dodge', ctx, rng)}`;
+      break;
     case 'special':
-      return `${X} unleashes its special for ${e.damage}!${because(e.actor, 'special', ctx, rng)}`;
+      text = `${X} unleashes its special for ${e.damage}!${why || because(e.actor, 'special', ctx, rng)}`;
+      break;
     case 'standoff':
-      return `${ctx.names.a} and ${ctx.names.b} both cover up and circle. Their meters build.`;
+      text = `${ctx.names.a} and ${ctx.names.b} both cover up and circle. Their meters build.`;
+      break;
     case 'tired':
-      return `${X} is running out of steam.${because(e.actor, 'tired', ctx, rng)}`;
+      text = `${X} is running out of steam.${because(e.actor, 'tired', ctx, rng)}`;
+      break;
     case 'lowhp':
-      return `${X} is hurt but still standing.${because(e.actor, 'lowhp', ctx, rng)}`;
+      text = `${X} is hurt but still standing.${because(e.actor, 'lowhp', ctx, rng)}`;
+      break;
     case 'ko':
-      return `${Y} is down. ${X} wins by knockout in round ${e.turn}.`;
+      text = `${Y} is down. ${X} wins by knockout in round ${e.turn}.`;
+      break;
     case 'decision':
-      return `That's the final bell. ${X} wins on points with more health left.`;
+      text = `That's the final bell. ${X} wins on points with more health left.`;
+      break;
     case 'draw':
-      return `That's the final bell, and nobody can split ${ctx.names.a} and ${ctx.names.b}. A draw.`;
+      text = `That's the final bell, and nobody can split ${ctx.names.a} and ${ctx.names.b}. A draw.`;
+      break;
     default:
-      return `${X} moves.`;
+      text = `${X} moves.`;
   }
+  return { text, weak };
+}
+
+export function narrate(e, ctx, rng = Math.random) {
+  return describe(e, ctx, rng).text;
 }
