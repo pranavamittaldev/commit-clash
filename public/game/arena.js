@@ -55,7 +55,7 @@ function posesAt(e, p, final) {
 }
 
 export class Arena {
-  constructor(root, { onEnd, onEvent } = {}) {
+  constructor(root, { onEnd, onEvent, onPlayState } = {}) {
     this.root = root;
     this.canvas = root.querySelector('[data-canvas]');
     this.ctx = this.canvas.getContext('2d');
@@ -71,6 +71,7 @@ export class Arena {
     this.round = root.querySelector('[data-round]');
     this.onEnd = onEnd;
     this.onEvent = onEvent;
+    this.onPlayState = onPlayState; // (running) => void, for sound to follow Play and Pause
     this.still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.colors = tokens();
     this.speed = 1;
@@ -172,6 +173,7 @@ export class Arena {
     this.running = true;
     this.pauseBtn.disabled = false;
     this.pauseBtn.textContent = 'Pause';
+    this.onPlayState?.(true);
     this.last = performance.now();
     cancelAnimationFrame(this.raf);
     this.raf = requestAnimationFrame(this.frame);
@@ -181,11 +183,14 @@ export class Arena {
     this.running = false;
     cancelAnimationFrame(this.raf);
     this.pauseBtn.textContent = 'Play';
+    this.onPlayState?.(false);
   }
 
   skip() {
     if (this.done) return;
-    for (let i = Math.max(0, this.applied + 1); i < this.sim.events.length; i++) this.apply(i);
+    // Skipping applies everything at once: quiet, except the final event.
+    const last = this.sim.events.length - 1;
+    for (let i = Math.max(0, this.applied + 1); i <= last; i++) this.apply(i, i < last);
     this.idx = this.sim.events.length - 1;
     this.t = 1;
     this.effects = [];
@@ -209,7 +214,7 @@ export class Arena {
   }
 
   // Commit event i: commentary, log, HUD.
-  apply(i) {
+  apply(i, quiet = false) {
     if (i <= this.applied) return;
     this.applied = i;
     const e = this.sim.events[i];
@@ -238,7 +243,7 @@ export class Arena {
       this.showArmor();
     }
     if (e.turn) this.round.textContent = `Round ${e.turn}`;
-    this.onEvent?.(e, text);
+    this.onEvent?.(e, this.lines[i], { quiet });
   }
 
   finish() {

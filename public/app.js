@@ -4,6 +4,12 @@ import { simulate, seedFrom } from './game/battle.js';
 import { createDuel, playRound, canSpecial } from './game/duel.js';
 import { drawCard } from './game/card.js';
 import { buildAutopsy } from './game/autopsy.js';
+import { Sound } from './game/sound.js';
+import { audioEngine } from './vendor/reporivals-audio-engine/index.js';
+
+// Sound effects, music and voices (RepoRivals audio engine). On/off is remembered.
+const sound = new Sound(audioEngine, (() => { try { return window.localStorage; } catch { return null; } })());
+const spokenName = (input) => input.replace(/\.git$/, '').split('/').filter(Boolean).pop() || input;
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const form = $('#match');
@@ -65,6 +71,7 @@ function validate() {
 function clearArena() {
   arena?.destroy();
   arena = null;
+  sound.stop();
   if (keyHandler) document.removeEventListener('keydown', keyHandler);
   keyHandler = null;
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -245,6 +252,8 @@ function startFight(data) {
   };
 
   arena = new Arena(root, {
+    onEvent: (e, line, opts) => sound.fightEvent(e, line, names, opts),
+    onPlayState: (running) => (running ? sound.resumed() : sound.paused()),
     onEnd: (sim) => {
       lastFight = { winner: sim.winner, method: sim.method, turns: sim.events.at(-1).turn };
       renderAutopsy(root.querySelector('[data-autopsy]'), buildAutopsy(sim, arena.lines, arena.narrCtx), names, lastFight.turns);
@@ -274,7 +283,7 @@ function startFight(data) {
     if (mode !== 'play' || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, textarea, select')) return;
     const k = e.key.toLowerCase();
     for (const side of ['a', 'b']) {
-      if (PAD_KEYS[side][k]) { e.preventDefault(); choose(side, PAD_KEYS[side][k]); }
+      if (PAD_KEYS[side][k]) { e.preventDefault(); void sound.unlock(); choose(side, PAD_KEYS[side][k]); }
     }
   };
   document.addEventListener('keydown', keyHandler);
@@ -456,12 +465,14 @@ async function compare() {
   rematch = initialFight; // a new comparison starts at fight 0, unless a shared link named one
   writeURL(a, b, preset);
   setBusy(true);
+  sound.scanStart(spokenName(a), spokenName(b));
   const slow = setTimeout(showLoading, 150); // no skeleton flash for cached answers
   try {
     const res = await fetch(`/api/compare?${new URLSearchParams({ a, b, preset })}`);
     const body = await res.json().catch(() => ({ error: 'The server sent something unreadable.' }));
     if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
     last = body;
+    sound.scanDone();
     showResult(body);
   } catch (err) {
     last = null;
@@ -499,6 +510,28 @@ for (const input of [inputA, inputB]) {
     }
   });
 }
+
+// ---------- sound wiring ----------
+
+const soundToggle = $('#sound-toggle');
+const showSoundState = () => {
+  soundToggle.setAttribute('aria-pressed', String(sound.enabled));
+  soundToggle.textContent = sound.enabled ? 'Sound on' : 'Sound off';
+};
+showSoundState();
+soundToggle.addEventListener('click', () => {
+  sound.setEnabled(!sound.enabled);
+  showSoundState();
+});
+
+// Any button press is a user gesture: unlock audio there, with a soft click.
+// Capture phase, so the audio is ready before the button's own handler runs.
+document.addEventListener('click', (e) => {
+  const control = e.target.closest('button, input[type="radio"]');
+  if (!control || control === soundToggle || control.disabled) return;
+  void sound.unlock();
+  if (!control.matches('[data-start], #go, [data-move]')) sound.click();
+}, true);
 
 async function init() {
   config = await fetch('/api/config').then((r) => r.json());

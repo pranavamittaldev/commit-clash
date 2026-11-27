@@ -67,6 +67,14 @@ What counts as the product's code: source in JavaScript/TypeScript, Python, Go, 
 
 ![The autopsy after Apollo-11 knocks out Edupixelfeeproject: damage by weak spot, the broken helmet, and a diff-style fix list](docs/screenshots/autopsy.jpg)
 
+## Sound
+
+Sound effects, music and voices come from the **RepoRivals audio engine** by anmxlarxra1 (github.com/anmxlarxra1/reporivals-audio-engine), vendored in `public/vendor/reporivals-audio-engine/` and converted from TypeScript with Node's built-in type stripper. Everything is synthesised in the browser (Web Audio for 15 sound effects and a battle loop, Speech Synthesis for an announcer and two fighter voices): no audio files, no network, no dependencies.
+
+`public/game/sound.js` maps fight events to it: the weigh-in gets a scan sound and "Scanning express... and flask!"; the bell rings and the music starts with the fight; hits swoosh and bonk, blocks shimmer, crits announce the weak spot ("Critical hit! Security breached!"), shattered armour crashes ("flask's helmet is shattered! No test cover!"), and each fighter speaks its own trash talk in its own voice. Skipping to the result stays quiet until the final bell, Pause stops the audio, and the **Sound on/off** switch in the top bar is remembered between visits. Audio only starts after a click, as browsers require.
+
+License note: the engine's repository has no license file yet; see `public/vendor/reporivals-audio-engine/SOURCE.md`.
+
 ## Build batches
 
 1. **Done:** analyzer, scoring engine, API and compare page.
