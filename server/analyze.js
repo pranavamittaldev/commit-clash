@@ -15,7 +15,7 @@ import { scoreRepo, toFighter } from './scoring.js';
 
 const CACHE_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '.cache');
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const CACHE_VERSION = 5; // bump when the analysis gathers new facts
+const CACHE_VERSION = 7; // bump when the analysis gathers new facts
 const SAMPLE_SIZE = 20;
 const GOD_FILE_BYTES = 40_000;
 const DAY = 24 * 60 * 60 * 1000;
@@ -162,7 +162,7 @@ async function collect(owner, repo) {
   const configLike = secretScanTargets(entries, new Set(sample.map((s) => s.path)));
 
   const texts = await mapLimit([...sample, ...configLike], 8, (f) => raw(full, branch, f.path).catch(() => null));
-  const agg = { files: 0, codeLines: 0, commentLines: 0, functions: 0, decisions: 0, longLines: 0, duplicationPct: 0, secrets: [], todos: 0, mixedIndentFiles: 0, paths: [], linesRead: 0, secretFiles: 0 };
+  const agg = { files: 0, codeLines: 0, commentLines: 0, functions: 0, decisions: 0, longLines: 0, duplicationPct: 0, secrets: [], todos: 0, mixedIndentFiles: 0, paths: [], linesRead: 0, secretFiles: 0, structuredLines: 0 };
   const codeFiles = [];
   const perFile = [];
   texts.forEach((text, i) => {
@@ -177,8 +177,11 @@ async function collect(owner, repo) {
     agg.files++;
     agg.codeLines += r.codeLines;
     agg.commentLines += r.commentLines;
-    agg.functions += r.functions;
-    agg.decisions += r.decisions;
+    if (r.functions !== null) { // assembly and markup have no functions to count
+      agg.functions += r.functions;
+      agg.decisions += r.decisions;
+      agg.structuredLines += r.codeLines;
+    }
     agg.longLines += r.longLines;
     agg.todos += r.todos;
     if (r.mixedIndent) agg.mixedIndentFiles++;

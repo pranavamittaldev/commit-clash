@@ -30,6 +30,10 @@ export const LANG_BY_EXT = {
   py: 'py', rb: 'rb', go: 'go', rs: 'rs', php: 'php', kt: 'kt', kts: 'kt', swift: 'swift', scala: 'scala',
   java: 'c', c: 'c', h: 'c', cc: 'c', cpp: 'c', cxx: 'c', hpp: 'c', cs: 'c', dart: 'c', m: 'c',
   ex: 'rb', exs: 'rb', lua: 'lua',
+  // No functions to measure, but still code: judged on copy-paste, readability and comments.
+  agc: 'asm', s: 'asm', asm: 'asm', nasm: 'asm', inc: 'asm',
+  html: 'markup', htm: 'markup', css: 'markup', scss: 'markup', sass: 'markup', less: 'markup',
+  sh: 'sh', bash: 'sh', zsh: 'sh',
 };
 
 const IGNORED_DIR = /(^|\/)(node_modules|vendor|vendors|third_party|third-party|external|dist|build|out|target|\.next|\.nuxt|coverage|__pycache__|\.venv|venv|env|bower_components|Pods|generated|\.yarn|site-packages|migrations)\//i;
@@ -52,7 +56,9 @@ export function classifyPath(path) {
 
 // ---------- per-file analysis ----------
 
-const HASH_COMMENT_LANGS = new Set(['py', 'rb']);
+const HASH_COMMENT_LANGS = new Set(['py', 'rb', 'sh', 'asm']);
+// Languages with no function syntax worth counting: complexity is skipped, not guessed.
+const UNSTRUCTURED_LANGS = new Set(['asm', 'markup']);
 
 const DECISIONS = {
   js: /\b(?:if|for|while|case|catch)\b|&&|\|\||\?\?/g,
@@ -74,6 +80,7 @@ const FUNCTIONS = {
   swift: [/\bfunc\s+/g],
   scala: [/\bdef\s+/g],
   lua: [/\bfunction\b/g],
+  sh: [/^[ \t]*(?:function[ \t]+[\w-]+|[\w-]+[ \t]*\(\))/gm],
   c: [/^[ \t]*(?!(?:return|if|else|for|while|switch|case|new|throw|delete|do)\b)(?:[\w<>\[\],*&:~?]+[ \t]+)+\**[\w:~]+[ \t]*\([^;{}]*\)[ \t]*(?:const[ \t]*)?(?:throws[ \t][\w., ]+)?(?:\{|$)/gm],
 };
 
@@ -95,6 +102,7 @@ export function analyzeSource(text, lang = 'js') {
   const hashComments = HASH_COMMENT_LANGS.has(lang);
   let inBlock = false;      // /* ... */
   let inDoc = null;         // python """ or '''
+  let inHtmlComment = false; // <!-- ... -->
   let commentLines = 0, codeLines = 0, longLines = 0, todos = 0;
   let tabIndent = false, spaceIndent = false;
   const code = [];
@@ -106,10 +114,10 @@ export function analyzeSource(text, lang = 'js') {
       longLines++;
       if (!longest || raw.length > longest.length) longest = { line: idx + 1, length: raw.length };
     }
-    const marks = raw.match(/\b(?:TODO|FIXME|HACK|XXX)\b/g);
+    const marks = raw.match(/\b(?:TODO|FIXME|HACK)\b/g);
     if (marks) {
       todos += marks.length;
-      const m = /\b(?:TODO|FIXME|HACK|XXX)\b(?:\([^)]*\))?[:\s-]*(.*)$/.exec(raw);
+      const m = /\b(?:TODO|FIXME|HACK)\b(?:\([^)]*\))?[:\s-]*(.*)$/.exec(raw);
       const text = (m ? m[1] : '').replace(/\*\/|-->|"""|'''/g, '').trim().slice(0, 60);
       if (todoList.length < 5) todoList.push({ line: idx + 1, text });
     }
@@ -122,6 +130,9 @@ export function analyzeSource(text, lang = 'js') {
 
     if (inDoc) { commentLines++; if (t.includes(inDoc)) inDoc = null; return; }
     if (inBlock) { commentLines++; if (t.includes('*/')) inBlock = false; return; }
+    if (inHtmlComment) { commentLines++; if (t.includes('-->')) inHtmlComment = false; return; }
+    if (lang === 'markup' && t.startsWith('<!--')) { commentLines++; if (!t.includes('-->')) inHtmlComment = true; return; }
+    if (lang === 'asm' && t.startsWith(';')) { commentLines++; return; }
 
     if (lang === 'py' && /^[rubfRUBF]?("""|''')/.test(t)) {
       commentLines++;
@@ -146,8 +157,9 @@ export function analyzeSource(text, lang = 'js') {
   });
 
   const codeText = code.join('\n');
-  const decisions = (codeText.match(DECISIONS[lang] || DECISIONS.default) || []).length;
-  const functions = countMatches(codeText, FUNCTIONS[lang] || FUNCTIONS.c);
+  const structured = !UNSTRUCTURED_LANGS.has(lang);
+  const decisions = structured ? (codeText.match(DECISIONS[lang] || DECISIONS.default) || []).length : null;
+  const functions = structured ? countMatches(codeText, FUNCTIONS[lang] || FUNCTIONS.c) : null;
   // gofmt indents with tabs and aligns with spaces, so Go is never "mixed"
   return { codeLines, commentLines, longLines, decisions, functions, todos, todoList, longest, mixedIndent: lang !== 'go' && tabIndent && spaceIndent };
 }

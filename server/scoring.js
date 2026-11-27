@@ -65,19 +65,27 @@ export const thresholds = {
 const compact = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
 
 function scoreCodeQuality({ sample }) {
-  if (!sample.files) return { score: 5, evidence: ['No source files to sample, so code quality sits at a neutral 5'] };
-  const fns = sample.functions || Math.max(1, Math.round(sample.codeLines / 50));
-  const avgComplexity = 1 + sample.decisions / fns;
-  const avgFnLen = sample.codeLines / fns;
+  if (!sample.files || !sample.codeLines) return { score: 5, evidence: ['No source code it could read, so code quality sits at a neutral 5'] };
+  // Lines in languages with functions (not assembly or markup). Older analyses
+  // did not record this; for them every line counted.
+  const structured = sample.structuredLines ?? sample.codeLines;
   const longPct = (sample.longLines / Math.max(1, sample.codeLines)) * 100;
-  const cx = thresholds.complexity(avgComplexity);
   const dup = thresholds.duplication(sample.duplicationPct);
-  const readParts = [thresholds.longLinePct(longPct), thresholds.functionLength(avgFnLen)];
-  const evidence = [
-    `Average complexity about ${round1(avgComplexity)} branches per function across ${plural(sample.files, 'sampled file')}`,
-    `${round1(sample.duplicationPct)}% of sampled lines are copy-pasted blocks`,
-    `Functions run about ${Math.round(avgFnLen)} lines on average; ${round1(longPct)}% of lines are over 120 characters`,
-  ];
+  const parts = [dup];
+  const readParts = [thresholds.longLinePct(longPct)];
+  const evidence = [];
+  if (structured > 0) {
+    const fns = sample.functions || Math.max(1, Math.round(structured / 50));
+    const avgComplexity = 1 + sample.decisions / fns;
+    const avgFnLen = structured / fns;
+    parts.push(thresholds.complexity(avgComplexity));
+    readParts.push(thresholds.functionLength(avgFnLen));
+    evidence.push(`Average complexity about ${round1(avgComplexity)} branches per function across ${plural(sample.files, 'sampled file')}`);
+    evidence.push(`Functions run about ${Math.round(avgFnLen)} lines on average; ${round1(longPct)}% of lines are over 120 characters`);
+  } else {
+    evidence.push(`The ${plural(sample.files, 'sampled file')} have no functions to measure (assembly or markup), so complexity is skipped; ${round1(longPct)}% of lines are over 120 characters`);
+  }
+  evidence.splice(1, 0, `${round1(sample.duplicationPct)}% of sampled lines are copy-pasted blocks`);
   if (sample.todos != null) {
     const perK = sample.todos / Math.max(0.001, sample.codeLines / 1000);
     readParts.push(thresholds.todoPerKloc(perK));
@@ -87,7 +95,12 @@ function scoreCodeQuality({ sample }) {
     readParts.push(thresholds.mixedIndentShare(sample.mixedIndentFiles / sample.files));
     evidence.push(sample.mixedIndentFiles ? `${sample.mixedIndentFiles} of ${sample.files} sampled files mix tabs and spaces` : 'Indentation is consistent in every sampled file');
   }
-  return { score: mean([cx, dup, mean(readParts)]), evidence };
+  parts.push(mean(readParts));
+  // Little code is little evidence: pull the score toward a neutral 5 until
+  // about 1,500 lines have been read, so one tidy file can't score 9.5.
+  const confidence = Math.min(1, sample.codeLines / 1500);
+  if (confidence < 1) evidence.push(`Only ${sample.codeLines} lines of code to judge, so this score is held near 5`);
+  return { score: 5 + (mean(parts) - 5) * confidence, evidence };
 }
 
 function scoreTesting({ tree, activity }) {
@@ -118,15 +131,19 @@ function scoreArchitecture({ tree }) {
   const rootFrac = tree.rootSourceFiles / Math.max(1, total);
   const godShare = tree.godFiles / Math.max(1, total);
   const isGo = tree.primaryExt === 'go';
-  return {
-    score: mean([isGo ? 10 : thresholds.rootFraction(rootFrac, total), thresholds.godFileShare(godShare), thresholds.crowding(tree.maxFilesInDir)]),
-    evidence: [
-      isGo ? 'Go keeps its main package in the root folder, so root files are not counted against it'
-        : total < 6 ? `Small codebase: ${plural(total, 'source file')}` : `${pct(rootFrac)} of source files sit loose in the root folder`,
-      tree.godFiles ? `${plural(tree.godFiles, 'giant file')} over 40 KB` : 'No giant files over 40 KB',
-      `The busiest folder holds ${plural(tree.maxFilesInDir, 'source file')}`,
-    ],
-  };
+  if (!total) return { score: 5, evidence: ['No source files it could recognise, so architecture sits at a neutral 5'] };
+  const raw = mean([isGo ? 10 : thresholds.rootFraction(rootFrac, total), thresholds.godFileShare(godShare), thresholds.crowding(tree.maxFilesInDir)]);
+  // Structure only shows once there is something to structure: a 1-file repo
+  // is not "well organised", it is too small to tell. Full weight from 15 files.
+  const confidence = Math.min(1, total / 15);
+  const evidence = [
+    isGo ? 'Go keeps its main package in the root folder, so root files are not counted against it'
+      : `${pct(rootFrac)} of source files sit loose in the root folder`,
+    tree.godFiles ? `${plural(tree.godFiles, 'giant file')} over 40 KB` : 'No giant files over 40 KB',
+    `The busiest folder holds ${plural(tree.maxFilesInDir, 'source file')}`,
+  ];
+  if (confidence < 1) evidence.push(`Only ${plural(total, 'source file')}, too few to judge structure, so this score is held near 5`);
+  return { score: 5 + (raw - 5) * confidence, evidence };
 }
 
 function scoreSecurity({ sample, tree }) {
