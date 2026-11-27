@@ -61,6 +61,8 @@ export function narrate(e, ctx, rng = Math.random) {
       return `${Y} slips the punch.${because(e.target, 'dodge', ctx, rng)}`;
     case 'special':
       return `${X} unleashes its special for ${e.damage}!${because(e.actor, 'special', ctx, rng)}`;
+    case 'standoff':
+      return `${ctx.names.a} and ${ctx.names.b} both cover up and circle. Their meters build.`;
     case 'tired':
       return `${X} is running out of steam.${because(e.actor, 'tired', ctx, rng)}`;
     case 'lowhp':

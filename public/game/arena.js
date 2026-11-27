@@ -3,7 +3,7 @@ import { drawFighter, blendPose } from './fighters.js';
 import { narrate } from './commentary.js';
 import { mulberry32 } from './battle.js';
 
-const DURATION = { open: 1500, hit: 950, crit: 1150, block: 950, dodge: 950, special: 1800, tired: 1200, lowhp: 1200, ko: 2400, decision: 2000, draw: 2000 };
+const DURATION = { open: 1500, hit: 950, crit: 1150, block: 950, dodge: 950, special: 1800, tired: 1200, lowhp: 1200, ko: 2400, decision: 2000, draw: 2000, standoff: 1300 };
 const IMPACT = 0.45; // share of an attack event at which the blow lands
 const ATTACKS = new Set(['hit', 'crit', 'block', 'dodge', 'special']);
 const ease = (t) => 1 - (1 - t) ** 3;
@@ -45,6 +45,10 @@ function posesAt(e, p, final) {
     P[def] = ['hit', 'ko', ease(seg(p, 0, 0.45))];
   } else if (e.kind === 'decision') {
     P[atk] = ['idle', 'win', ease(seg(p, 0.2, 0.5))];
+  } else if (e.kind === 'standoff') {
+    const cover = p < 0.5 ? ease(seg(p, 0, 0.3)) : 1 - ease(seg(p, 0.7, 1));
+    P.a = ['idle', 'block', cover];
+    P.b = ['idle', 'block', cover];
   }
   return P;
 }
@@ -90,6 +94,7 @@ export class Arena {
   }
 
   load(sim, ctx, seed) {
+    this.live = false;
     this.sim = sim;
     this.names = ctx.names;
     const rng = mulberry32(seed ^ 0x9e3779b9);
@@ -97,11 +102,36 @@ export class Arena {
     this.replay(false);
   }
 
+  // Two-player mode: the bout grows round by round. `duel` comes from duel.js;
+  // call push() with each round's events. onIdle fires when the arena has
+  // played everything it has and is waiting for the players.
+  loadLive(duel, ctx, seed, onIdle) {
+    this.live = true;
+    this.onIdle = onIdle;
+    this.sim = duel;
+    this.names = ctx.names;
+    this.narrCtx = ctx;
+    this.narrRng = mulberry32(seed ^ 0x9e3779b9);
+    this.lines = duel.events.map((e) => narrate(e, ctx, this.narrRng));
+    this.replay(false);
+    this.startBtn.textContent = 'Ring the bell';
+  }
+
+  push(events) {
+    for (const e of events) this.lines.push(narrate(e, this.narrCtx, this.narrRng));
+    if (this.waiting && events.length) {
+      this.waiting = false;
+      this.idx++;
+      this.t = 0;
+    }
+  }
+
   replay(autoplay = true) {
     this.idx = 0;
     this.t = 0;
     this.applied = -1;
     this.done = false;
+    this.waiting = false;
     this.finalPoses = null;
     this.effects = [];
     this.log.replaceChildren();
@@ -112,7 +142,7 @@ export class Arena {
     this.startBtn.textContent = 'Start the fight';
     this.overlay.hidden = false;
     this.pauseBtn.disabled = true;
-    this.skipBtn.disabled = false;
+    this.skipBtn.disabled = Boolean(this.live && !this.sim.over);
     this.draw();
     if (autoplay) this.play();
   }
@@ -200,6 +230,12 @@ export class Arena {
   frame(now) {
     const dt = Math.min(100, Math.max(0, now - this.last)) * this.speed;
     this.last = now;
+    if (this.waiting) {
+      this.effects = this.effects.filter((fx) => now - fx.born < fx.life);
+      this.draw(now);
+      if (this.running) this.raf = requestAnimationFrame(this.frame);
+      return;
+    }
     const e = this.sim.events[this.idx];
     const dur = DURATION[e.kind] || 1000;
     this.t += dt / dur;
@@ -212,6 +248,13 @@ export class Arena {
     }
     if (this.t >= 1) {
       if (this.idx >= this.sim.events.length - 1) {
+        if (this.live && !this.sim.over) {
+          this.waiting = true;
+          this.t = 1;
+          this.onIdle?.();
+          if (this.running) this.raf = requestAnimationFrame(this.frame);
+          return;
+        }
         this.finish();
         return;
       }

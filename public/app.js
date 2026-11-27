@@ -1,6 +1,8 @@
 // Commit Clash, client. State lives in the URL (?a=&b=&preset=) so a result can be shared.
 import { Arena } from './game/arena.js';
 import { simulate, seedFrom } from './game/battle.js';
+import { createDuel, playRound, canSpecial } from './game/duel.js';
+import { drawCard } from './game/card.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const form = $('#match');
@@ -14,7 +16,10 @@ const emptyState = $('#empty');
 let config = null;
 let last = null; // last compare response, so changing the judge re-scores without refetching
 let arena = null;
-let rematch = 0;
+let rematch = 0;        // which fight for this matchup; 0 is the first, Rematch counts up
+let initialFight = 0;   // from ?fight= in a shared link
+let lastFight = null;   // the finished fight's result, for the share card
+let keyHandler = null;  // two-player keys, removed when the result is replaced
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n) => (Math.round(n * 10) / 10).toFixed(1);
@@ -59,6 +64,9 @@ function validate() {
 function clearArena() {
   arena?.destroy();
   arena = null;
+  if (keyHandler) document.removeEventListener('keydown', keyHandler);
+  keyHandler = null;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
 
 function showLoading() {
@@ -106,12 +114,29 @@ function hudSide(side, name, fighter) {
     </div>`;
 }
 
+function padHTML(side, name, keys) {
+  const moves = [['strike', 'Strike'], ['guard', 'Guard'], ['special', 'Special']];
+  return `
+    <div class="pad pad--${side}" data-pad="${side}">
+      <p class="pad__who">${esc(name)}</p>
+      <div class="pad__moves">
+        ${moves.map(([m, label], i) => `<button type="button" class="btn btn--quiet pad__btn" data-move="${m}" data-side="${side}" disabled>${label} <kbd>${keys[i]}</kbd></button>`).join('')}
+      </div>
+      <p class="pad__status" data-pad-status="${side}">Waiting for the bell</p>
+    </div>`;
+}
+
 function fightHTML(data) {
   const names = fighterNames(data);
   return `
     <section class="fight" id="fight" aria-labelledby="fight-h">
       <div class="fight__head">
         <h2 id="fight-h">The fight</h2>
+        <fieldset class="seg seg--small" data-mode>
+          <legend class="visually-hidden">Fight mode</legend>
+          <input type="radio" name="mode" id="m-watch" value="watch" checked><label for="m-watch">Watch</label>
+          <input type="radio" name="mode" id="m-play" value="play"><label for="m-play">Two players</label>
+        </fieldset>
         <p class="fight__round" data-round>Round 1</p>
       </div>
       <div class="hud">
@@ -126,11 +151,22 @@ function fightHTML(data) {
         </div>
       </div>
       <p class="call" data-call aria-live="polite"></p>
+      <div class="pads" data-pads hidden>
+        ${padHTML('a', names.a, ['A', 'S', 'D'])}
+        ${padHTML('b', names.b, ['J', 'K', 'L'])}
+        <p class="pads__help">Each player picks in secret, by key or button. Guard stops any strike; a special needs a full meter and goes through a guard.</p>
+      </div>
       <div class="fight__controls">
         <button type="button" class="btn btn--quiet" data-pause disabled>Pause</button>
         <button type="button" class="btn btn--quiet" data-speed aria-pressed="false">Double speed</button>
         <button type="button" class="btn btn--quiet" data-skip>Skip to the result</button>
         <button type="button" class="btn btn--quiet" data-rematch>Rematch</button>
+        <button type="button" class="btn btn--quiet" data-full hidden>Full screen</button>
+      </div>
+      <div class="share">
+        <button type="button" class="link-btn" data-copy>Copy a link to this fight</button>
+        <button type="button" class="link-btn" data-card>Save the result as an image</button>
+        <p class="share__status" data-share-status aria-live="polite"></p>
       </div>
       <details class="log">
         <summary>Full commentary</summary>
@@ -138,6 +174,8 @@ function fightHTML(data) {
       </details>
     </section>`;
 }
+
+const PAD_KEYS = { a: { a: 'strike', s: 'guard', d: 'special' }, b: { j: 'strike', k: 'guard', l: 'special' } };
 
 function startFight(data) {
   const root = $('#fight');
@@ -147,26 +185,143 @@ function startFight(data) {
     scores: { a: data.a.scores, b: data.b.scores },
     evidence: { a: data.a.evidence, b: data.b.evidence },
   };
-  const run = () => {
-    const seed = seedFrom(`${data.a.repo.fullName}|${data.b.repo.fullName}|${rematch}`);
-    arena.load(simulate(data.a.fighter, data.b.fighter, { seed }), ctx, seed);
+  const pads = root.querySelector('[data-pads]');
+  const speedBtn = root.querySelector('[data-speed]');
+  const skipBtn = root.querySelector('[data-skip]');
+  let mode = 'watch';
+  let duel = null;
+  let picks = { a: null, b: null };
+  lastFight = null;
+
+  const seed = () => seedFrom(`${data.a.repo.fullName}|${data.b.repo.fullName}|${mode === 'play' ? 'play|' : ''}${rematch}`);
+  const padStatus = (side, text) => { root.querySelector(`[data-pad-status="${side}"]`).textContent = text; };
+  const setPad = (side, enabled) => {
+    root.querySelectorAll(`[data-pad="${side}"] [data-move]`).forEach((b) => {
+      b.disabled = !enabled || (b.dataset.move === 'special' && !canSpecial(duel, side));
+    });
   };
-  arena = new Arena(root);
+
+  const openPicks = () => {
+    picks = { a: null, b: null };
+    for (const s of ['a', 'b']) {
+      setPad(s, true);
+      padStatus(s, canSpecial(duel, s) ? 'Pick a move. Special is ready.' : 'Pick a move');
+    }
+  };
+
+  const choose = (side, move) => {
+    if (!duel || duel.over || picks[side]) return;
+    const btn = root.querySelector(`[data-pad="${side}"] [data-move="${move}"]`);
+    if (!btn || btn.disabled) return;
+    picks[side] = move;
+    setPad(side, false);
+    padStatus(side, 'Locked in');
+    if (picks.a && picks.b) {
+      const events = playRound(duel, picks.a, picks.b);
+      for (const s of ['a', 'b']) padStatus(s, duel.over ? 'The fight is over' : 'Watch the round');
+      arena.push(events);
+    }
+  };
+
+  const run = () => {
+    const s = seed();
+    if (mode === 'watch') {
+      duel = null;
+      arena.load(simulate(data.a.fighter, data.b.fighter, { seed: s }), ctx, s);
+    } else {
+      duel = createDuel(data.a.fighter, data.b.fighter, s);
+      arena.loadLive(duel, ctx, s, openPicks);
+      for (const side of ['a', 'b']) { setPad(side, false); padStatus(side, 'Waiting for the bell'); }
+    }
+    pads.hidden = mode !== 'play';
+    skipBtn.hidden = mode === 'play';
+    speedBtn.hidden = mode === 'play';
+  };
+
+  arena = new Arena(root, {
+    onEnd: (sim) => { lastFight = { winner: sim.winner, method: sim.method, turns: sim.events.at(-1).turn }; },
+  });
   run();
+
+  root.querySelector('[data-mode]').addEventListener('change', (e) => {
+    mode = e.target.value;
+    rematch = 0;
+    lastFight = null;
+    writeURL(inputA.value.trim(), inputB.value.trim(), selectedPreset());
+    run();
+  });
   root.querySelector('[data-rematch]').addEventListener('click', () => {
     rematch++;
+    lastFight = null;
+    writeURL(inputA.value.trim(), inputB.value.trim(), selectedPreset());
     run();
     arena.play();
+  });
+  pads.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-move]');
+    if (b) choose(b.dataset.side, b.dataset.move);
+  });
+  keyHandler = (e) => {
+    if (mode !== 'play' || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, textarea, select')) return;
+    const k = e.key.toLowerCase();
+    for (const side of ['a', 'b']) {
+      if (PAD_KEYS[side][k]) { e.preventDefault(); choose(side, PAD_KEYS[side][k]); }
+    }
+  };
+  document.addEventListener('keydown', keyHandler);
+
+  // Big screen: full screen on the fight alone (stands in for a headset or TV app).
+  const full = root.querySelector('[data-full]');
+  if (document.fullscreenEnabled) {
+    full.hidden = false;
+    full.addEventListener('click', () => (document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen()).catch(() => {}));
+    root.addEventListener('fullscreenchange', () => { full.textContent = document.fullscreenElement ? 'Leave full screen' : 'Full screen'; });
+  }
+
+  // Sharing
+  const status = root.querySelector('[data-share-status]');
+  root.querySelector('[data-copy]').addEventListener('click', async () => {
+    const url = location.href;
+    try {
+      await navigator.clipboard.writeText(url);
+      status.textContent = mode === 'play' ? 'Link copied. It opens these two repos; two-player fights are not saved.' : 'Link copied. It replays this exact fight.';
+    } catch {
+      status.textContent = `Copy this link: ${url}`;
+    }
+  });
+  root.querySelector('[data-card]').addEventListener('click', async () => {
+    const preset = selectedPreset();
+    const t = data.totals[preset];
+    const scoreWinner = t.a === t.b ? 'draw' : t.a > t.b ? 'a' : 'b';
+    const headline = lastFight
+      ? (lastFight.winner === 'draw' ? 'A draw' : `${names[lastFight.winner]} wins ${lastFight.method === 'ko' ? `by KO in round ${lastFight.turns}` : 'on points'}`)
+      : (scoreWinner === 'draw' ? 'Dead even' : `${names[scoreWinner]} takes the weigh-in`);
+    try {
+      const blob = await drawCard({
+        repos: { a: data.a, b: data.b }, params: config.params, totals: t, judge: config.presets[preset].label,
+        headline, winner: lastFight ? lastFight.winner : scoreWinner,
+      });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `commit-clash-${data.a.repo.name}-vs-${data.b.repo.name}.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      status.textContent = lastFight ? 'Image saved.' : 'Image saved with the weigh-in result. Finish a fight to put its result on the card.';
+    } catch {
+      status.textContent = 'The image could not be made in this browser.';
+    }
   });
 }
 
 function showResult(data) {
   clearArena();
-  rematch = 0;
+  rematch = initialFight;
+  initialFight = 0;
   result.innerHTML = `${fightHTML(data)}<div class="scores" id="scores"></div>`;
   renderScores(data);
   startFight(data);
 }
+
 
 function renderScores(data) {
   const preset = selectedPreset();
@@ -230,6 +385,8 @@ function writeURL(a, b, preset) {
   u.searchParams.set('a', a);
   u.searchParams.set('b', b);
   u.searchParams.set('preset', preset);
+  if (rematch > 0) u.searchParams.set('fight', String(rematch));
+  else u.searchParams.delete('fight');
   history.replaceState(null, '', u);
 }
 
@@ -238,6 +395,7 @@ async function compare() {
   const a = inputA.value.trim();
   const b = inputB.value.trim();
   const preset = selectedPreset();
+  rematch = initialFight; // a new comparison starts at fight 0, unless a shared link named one
   writeURL(a, b, preset);
   setBusy(true);
   const slow = setTimeout(showLoading, 150); // no skeleton flash for cached answers
@@ -289,6 +447,8 @@ async function init() {
   const q = new URLSearchParams(location.search);
   const preset = q.get('preset');
   if (preset && config.presets[preset]) form.querySelector(`input[value="${preset}"]`).checked = true;
+  const fight = Number.parseInt(q.get('fight') || '0', 10);
+  if (Number.isFinite(fight) && fight > 0 && fight < 10000) initialFight = fight;
   if (q.get('a') && q.get('b')) {
     inputA.value = q.get('a');
     inputB.value = q.get('b');

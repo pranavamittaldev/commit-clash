@@ -49,5 +49,6 @@ There are three weight presets: Balanced, Picking a library and Hackathon judge.
 
 1. **Done:** analyzer, scoring engine, API and compare page.
 2. **Done:** the fight: stat-driven battle engine, commentary, arena and placeholder fighters.
-3. Real-time multiplayer rooms, phones as controllers (QR join, touch pad, tilt where the browser allows it), big-screen spectator mode (in place of Vision Pro), a share card, and an OSV vulnerability lookup.
-4. On request: the real anime characters, swapped in through `fighters.js`.
+3. **In progress:** two players on one device (secret Strike, Guard or Special picks with A/S/D and J/K/L or buttons, resolved by `public/game/duel.js`), full-screen spectator mode, a link that replays the exact fight (`&fight=N`), and a downloadable 1200×630 result card. The logic is unit-tested; checking it in a real browser is still to do.
+4. The hard parts: online rooms across devices, phones as controllers joined by QR code (touch pad, plus tilt where the browser allows it), and an OSV lookup of known-vulnerable dependency versions.
+5. On request: the real anime characters, swapped in through `fighters.js`.
