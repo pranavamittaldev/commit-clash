@@ -1,5 +1,5 @@
 /* Hallmark · shape: app screen · genre: playful · theme: Halftone (deal 3/3, seed anime-fighting-game-battles-8805·3753fcea·2026-11-27·r0)
- * nav: top bar, wordmark and one link · signature: the tale of the tape, seven mirrored bars per repo with the evidence under each · states: empty, loading, error, full · halftone: cream
+ * nav: top bar, wordmark and one link · signature: the fight, two repos boxing on a screened canvas with commentary quoting their evidence, over the tale of the tape · states: empty, loading, error, full · halftone: cream
  * axes: light/slab-serif/warm · posture: committed · contrast: pass · v2.0.0 */
 /* Hallmark · pre-emit critique: P4 H4 E4 S4 R4 V4 · weakest: S, a score table fits any comparison tool; set it as a boxing tale of the tape with the left corner in the spot and the right in ink */
 @import url("./tokens.css");
@@ -144,7 +144,53 @@ input[type="text"]:disabled { opacity: 0.55; cursor: not-allowed; }
 .fighter dd { font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
 .fighters__note { grid-column: 1 / -1; font-size: var(--text-sm); color: var(--color-muted); }
 
-.result { display: grid; gap: var(--space-xl); }
+.result, .scores { display: grid; gap: var(--space-xl); }
+
+/* ---------- the fight ---------- */
+.btn--quiet { background: var(--color-paper); color: var(--color-ink); border: 1px solid var(--color-ink); font-weight: 500; font-size: var(--text-sm); min-height: 40px; padding: 0 var(--space-md); }
+.btn--quiet:hover { background: var(--color-paper-2); }
+.btn--quiet[aria-pressed="true"] { background: var(--color-paper-3); font-weight: 700; border-width: 2px; }
+.btn--big { min-height: 52px; padding: 0 var(--space-xl); font-size: var(--text-lg); font-weight: 700; border-width: var(--rule-bar); }
+
+.fight { display: grid; gap: var(--space-md); }
+.fight__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-md); border-top: var(--rule-bar) solid var(--color-ink); padding-top: var(--space-md); }
+.fight__head h2 { font-size: var(--text-2xl); }
+.fight__round { font-weight: 700; font-variant-numeric: tabular-nums; }
+
+.hud { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-xl); }
+.hud__side { display: grid; gap: var(--space-2xs); min-width: 0; }
+.hud__side--b { text-align: right; }
+.hud__name { font-weight: 700; font-size: var(--text-lg); overflow-wrap: anywhere; }
+.hud__side--a .hud__name { color: var(--color-a-deep); }
+.hud__nums, .hud__meter-label { font-size: var(--text-sm); color: var(--color-ink-2); font-variant-numeric: tabular-nums; }
+.hp { height: 18px; border: 1px solid var(--color-ink); background: var(--color-paper-3); }
+.meter { height: 6px; background: var(--color-paper-3); }
+.hp__fill, .meter__fill { display: block; height: 100%; transform: scaleX(var(--v, 1)); transition: transform var(--dur-long) var(--ease-out); }
+.hud__side--a .hp__fill { background: var(--color-a); transform-origin: left center; }
+.hud__side--b .hp__fill { background: var(--color-b); transform-origin: right center; }
+.meter__fill { transform: scaleX(var(--v, 0)); background: var(--color-ink-2); }
+.hud__side--a .meter__fill { transform-origin: left center; }
+.hud__side--b .meter__fill { transform-origin: right center; }
+
+.stage { position: relative; aspect-ratio: 16 / 9; border: var(--rule-bar) solid var(--color-ink); background: var(--color-paper); }
+.stage canvas { display: block; width: 100%; height: 100%; }
+.stage__overlay { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--space-md); background: color-mix(in oklab, var(--color-paper) 55%, transparent); }
+.stage__overlay:has(.stage__result:not(:empty)) { inset: 0 0 auto; place-content: start center; padding: var(--space-md); background: none; }
+.stage__overlay:has(.stage__result:not(:empty)) > * { background: var(--color-paper); }
+.stage__overlay:has(.stage__result:not(:empty)) .stage__result { padding: var(--space-2xs) var(--space-sm); }
+.stage__result { font: 400 var(--text-3xl)/1.08 var(--font-display); text-align: center; max-width: 20ch; overflow-wrap: break-word; min-width: 0; }
+.stage__result:empty { display: none; }
+
+.call { min-height: 2lh; font-size: var(--text-lg); line-height: 1.4; max-width: 70ch; }
+.call[data-side="a"] { border-left: var(--rule-bar) solid var(--color-a); padding-left: var(--space-sm); }
+.call[data-side="b"] { border-left: var(--rule-bar) solid var(--color-b); padding-left: var(--space-sm); }
+.fight__controls { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+
+.log summary { min-height: 44px; display: flex; align-items: center; font-weight: 500; cursor: pointer; }
+.log summary:hover { color: var(--color-accent-deep); }
+.log summary:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.log ol { margin: 0; padding-left: var(--space-xl); max-height: 20rem; overflow-y: auto; display: grid; gap: var(--space-2xs); font-size: var(--text-sm); color: var(--color-ink-2); }
+.log li[data-side="a"]::marker { color: var(--color-a-deep); }
 
 /* ---------- method ---------- */
 .method { display: grid; gap: var(--space-md); padding-top: var(--space-lg); border-top: var(--rule-bar) solid var(--color-ink); }
@@ -175,9 +221,13 @@ input[type="text"]:disabled { opacity: 0.55; cursor: not-allowed; }
   .row__evidence ul:last-child { text-align: left; list-style-position: outside; padding-left: var(--space-md); }
   .row__evidence ul:last-child li { margin-left: 0; }
   .method__table tbody th { white-space: normal; }
+  .hud { gap: var(--space-md); }
+  .stage { aspect-ratio: 4 / 3; }
+  .btn--big { min-height: 48px; font-size: var(--text-md); }
+  .call { font-size: var(--text-md); min-height: 3lh; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .fill, .row__chev { transition: none; }
+  .fill, .row__chev, .hp__fill, .meter__fill { transition: none; }
   .btn, .seg label, .link-btn, .row > summary { transition: background-color var(--dur-short) linear, color var(--dur-short) linear; }
 }

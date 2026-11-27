@@ -1,4 +1,6 @@
 // Commit Clash, client. State lives in the URL (?a=&b=&preset=) so a result can be shared.
+import { Arena } from './game/arena.js';
+import { simulate, seedFrom } from './game/battle.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const form = $('#match');
@@ -11,6 +13,8 @@ const emptyState = $('#empty');
 
 let config = null;
 let last = null; // last compare response, so changing the judge re-scores without refetching
+let arena = null;
+let rematch = 0;
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n) => (Math.round(n * 10) / 10).toFixed(1);
@@ -52,11 +56,18 @@ function validate() {
 
 // ---------- rendering ----------
 
+function clearArena() {
+  arena?.destroy();
+  arena = null;
+}
+
 function showLoading() {
+  clearArena();
   result.replaceChildren($('#tpl-loading').content.cloneNode(true));
 }
 
 function showError(message, retry) {
+  clearArena();
   result.innerHTML = `
     <div class="error" role="alert">
       <h2>The weigh-in stopped</h2>
@@ -77,7 +88,87 @@ function sideHTML(side, data) {
     </div>`;
 }
 
-function render(data) {
+// ---------- the fight ----------
+
+function fighterNames(data) {
+  const a = data.a.repo, b = data.b.repo;
+  return a.name.toLowerCase() === b.name.toLowerCase() ? { a: a.fullName, b: b.fullName } : { a: a.name, b: b.name };
+}
+
+function hudSide(side, name, fighter) {
+  return `
+    <div class="hud__side hud__side--${side}">
+      <p class="hud__name">${esc(name)}</p>
+      <div class="hp" role="presentation"><span class="hp__fill" data-hp="${side}"></span></div>
+      <p class="hud__nums"><span data-hpnum="${side}">${fighter.hp}</span> of ${fighter.hp} HP</p>
+      <div class="meter" role="presentation"><span class="meter__fill" data-meter="${side}"></span></div>
+      <p class="hud__meter-label">Special</p>
+    </div>`;
+}
+
+function fightHTML(data) {
+  const names = fighterNames(data);
+  return `
+    <section class="fight" id="fight" aria-labelledby="fight-h">
+      <div class="fight__head">
+        <h2 id="fight-h">The fight</h2>
+        <p class="fight__round" data-round>Round 1</p>
+      </div>
+      <div class="hud">
+        ${hudSide('a', names.a, data.a.fighter)}
+        ${hudSide('b', names.b, data.b.fighter)}
+      </div>
+      <div class="stage">
+        <canvas data-canvas aria-hidden="true"></canvas>
+        <div class="stage__overlay" data-overlay>
+          <p class="stage__result" data-overlay-text></p>
+          <button type="button" class="btn btn--quiet btn--big" data-start>Start the fight</button>
+        </div>
+      </div>
+      <p class="call" data-call aria-live="polite"></p>
+      <div class="fight__controls">
+        <button type="button" class="btn btn--quiet" data-pause disabled>Pause</button>
+        <button type="button" class="btn btn--quiet" data-speed aria-pressed="false">Double speed</button>
+        <button type="button" class="btn btn--quiet" data-skip>Skip to the result</button>
+        <button type="button" class="btn btn--quiet" data-rematch>Rematch</button>
+      </div>
+      <details class="log">
+        <summary>Full commentary</summary>
+        <ol data-log></ol>
+      </details>
+    </section>`;
+}
+
+function startFight(data) {
+  const root = $('#fight');
+  const names = fighterNames(data);
+  const ctx = {
+    names,
+    scores: { a: data.a.scores, b: data.b.scores },
+    evidence: { a: data.a.evidence, b: data.b.evidence },
+  };
+  const run = () => {
+    const seed = seedFrom(`${data.a.repo.fullName}|${data.b.repo.fullName}|${rematch}`);
+    arena.load(simulate(data.a.fighter, data.b.fighter, { seed }), ctx, seed);
+  };
+  arena = new Arena(root);
+  run();
+  root.querySelector('[data-rematch]').addEventListener('click', () => {
+    rematch++;
+    run();
+    arena.play();
+  });
+}
+
+function showResult(data) {
+  clearArena();
+  rematch = 0;
+  result.innerHTML = `${fightHTML(data)}<div class="scores" id="scores"></div>`;
+  renderScores(data);
+  startFight(data);
+}
+
+function renderScores(data) {
   const preset = selectedPreset();
   const weights = config.presets[preset].weights;
   const t = data.totals[preset];
@@ -108,7 +199,7 @@ function render(data) {
   const statRows = (f) => config.params
     .map(({ stat, statLabel }) => `<dt>${esc(statLabel)}</dt><dd>${f[stat]}</dd>`).join('');
 
-  result.innerHTML = `
+  $("#scores").innerHTML = `
     <div class="verdict" data-winner="${winner}">
       ${sideHTML('a', data.a)}
       <div class="totals">
@@ -155,7 +246,7 @@ async function compare() {
     const body = await res.json().catch(() => ({ error: 'The server sent something unreadable.' }));
     if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
     last = body;
-    render(body);
+    showResult(body);
   } catch (err) {
     last = null;
     showError(err.message === 'Failed to fetch' ? 'Could not reach the Commit Clash server. Is it still running?' : err.message, compare);
@@ -173,7 +264,7 @@ form.addEventListener('submit', (e) => {
 $('#presets').addEventListener('change', () => {
   if (!last) return;
   writeURL(inputA.value.trim(), inputB.value.trim(), selectedPreset());
-  render(last);
+  renderScores(last);
 });
 
 emptyState.addEventListener('click', (e) => {
