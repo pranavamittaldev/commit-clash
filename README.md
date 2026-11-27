@@ -38,16 +38,16 @@ There are three weight presets: Balanced, Picking a library and Hackathon judge.
 
 ## The fight
 
- holds four modules:
+`public/game/` holds four modules:
 
-- : a pure, seeded simulator. The same matchup always replays the same fight; Rematch changes the seed. HP comes from maintainability. Attack sets damage and crit chance. Defense soaks part of every hit. Speed decides who strikes first, dodges and extra attacks. Guard is the block chance. Special sets how fast the special meter fills (a double-damage move that can't be blocked). Stamina is how slowly the fighter tires. After 30 rounds the fight goes to a points decision.
-- : one line per event. Blocks, dodges, crits, specials, tiring and hanging on quote the repo's real evidence: good moves quote strengths, bad moments quote weaknesses.
-- : canvas playback, HP and special meters, hit sparks, damage numbers, and Pause, Double speed, Skip and Rematch. It pauses when the tab is hidden and drops the motion under reduced-motion settings.
-- : **placeholder** stick fighters. To add real characters, replace this file and keep  and the pose names (idle, windup, strike, hit, block, dodge, charge, ko, win).
+- `battle.js`: a pure, seeded simulator. The same matchup always replays the same fight; Rematch changes the seed. HP comes from maintainability. Attack sets damage and crit chance. Defense soaks part of every hit. Speed decides who strikes first, dodges and extra attacks. Guard is the block chance. Special sets how fast the special meter fills (a double-damage move that can't be blocked). Stamina is how slowly the fighter tires. After 30 rounds the fight goes to a points decision.
+- `commentary.js`: one line per event. Blocks, dodges, crits, specials, tiring and hanging on quote the repo's real evidence: good moves quote strengths, bad moments quote weaknesses.
+- `arena.js`: canvas playback, HP and special meters, hit sparks, damage numbers, and Pause, Double speed, Skip and Rematch. It pauses when the tab is hidden and drops the motion under reduced-motion settings.
+- `fighters.js`: **placeholder** stick fighters. To add real characters, replace this file and keep `drawFighter()` and the pose names (idle, windup, strike, hit, block, dodge, charge, ko, win).
 
 ## Build batches
 
 1. **Done:** analyzer, scoring engine, API and compare page.
 2. **Done:** the fight: stat-driven battle engine, commentary, arena and placeholder fighters.
 3. Real-time multiplayer rooms, phones as controllers (QR join, touch pad, tilt where the browser allows it), big-screen spectator mode (in place of Vision Pro), a share card, and an OSV vulnerability lookup.
-4. On request: the real anime characters, swapped in through .
+4. On request: the real anime characters, swapped in through `fighters.js`.
