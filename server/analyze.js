@@ -1,0 +1,205 @@
+// Gathers the raw facts for one repo from GitHub, then scores them.
+// About 8 API calls per repo plus raw file downloads (which don't count
+// against the API rate limit). Results are cached on disk for 6 hours.
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { api, raw, mapLimit, GitHubError } from './github.js';
+import {
+  parseRepo, classifyPath, extOf, LANG_BY_EXT, analyzeSource, duplicationPercent, findSecrets,
+  countDependencies, analyzeReadme, MANIFESTS, LOCKFILES,
+} from './metrics.js';
+import { scoreRepo, toFighter } from './scoring.js';
+
+const CACHE_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '.cache');
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const SAMPLE_SIZE = 20;
+const GOD_FILE_BYTES = 40_000;
+const DAY = 24 * 60 * 60 * 1000;
+
+const inflight = new Map();
+
+export function analyzeRepo(input, { fresh = false } = {}) {
+  const parsed = parseRepo(input);
+  if (!parsed) return Promise.reject(new GitHubError(`"${input}" is not a GitHub repo. Use owner/name or a github.com link.`, 400));
+  const key = `${parsed.owner}/${parsed.repo}`.toLowerCase();
+  if (!inflight.has(key)) {
+    inflight.set(key, run(parsed, key, fresh).finally(() => inflight.delete(key)));
+  }
+  return inflight.get(key);
+}
+
+async function run({ owner, repo }, key, fresh) {
+  const file = join(CACHE_DIR, `${key.replace('/', '__')}.json`);
+  if (!fresh) {
+    try {
+      const cached = JSON.parse(await readFile(file, 'utf8'));
+      if (Date.now() - Date.parse(cached.analyzedAt) < CACHE_TTL_MS) return { ...cached, cached: true };
+    } catch { /* no cache yet */ }
+  }
+  const result = await collect(owner, repo);
+  await mkdir(CACHE_DIR, { recursive: true });
+  await writeFile(file, JSON.stringify(result));
+  return { ...result, cached: false };
+}
+
+function summarizeTree(entries) {
+  const blobs = entries.filter((e) => e.type === 'blob');
+  const paths = new Set(blobs.map((b) => b.path));
+  const has = (re) => blobs.some((b) => re.test(b.path));
+  const source = [], tests = [];
+  for (const b of blobs) {
+    const kind = classifyPath(b.path);
+    if (kind === 'source') source.push(b);
+    else if (kind === 'test') tests.push(b);
+  }
+  const perDir = new Map();
+  for (const s of source) {
+    const dir = s.path.includes('/') ? s.path.slice(0, s.path.lastIndexOf('/')) : '.';
+    perDir.set(dir, (perDir.get(dir) || 0) + 1);
+  }
+  const langCounts = {};
+  for (const s of source) {
+    const lang = extOf(s.path);
+    langCounts[lang] = (langCounts[lang] || 0) + 1;
+  }
+  const manifest = MANIFESTS.find((m) => paths.has(m)) || null;
+  return {
+    source, langCounts, manifest,
+    summary: {
+      totalFiles: blobs.length,
+      sourceFiles: source.length,
+      testFiles: tests.length,
+      rootSourceFiles: source.filter((s) => !s.path.includes('/')).length,
+      godFiles: source.filter((s) => s.size > GOD_FILE_BYTES).length,
+      maxFilesInDir: Math.max(0, ...perDir.values()),
+      workflows: blobs.filter((b) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(b.path)).length,
+      hasDependabot: has(/^(\.github\/dependabot\.ya?ml|renovate\.json5?|\.renovaterc(\.json)?|\.github\/renovate\.json5?)$/),
+      hasSecurityMd: has(/^(\.github\/|docs\/)?SECURITY\.md$/i),
+      hasLockfile: LOCKFILES.some((l) => paths.has(l)),
+      hasManifest: Boolean(manifest),
+      sensitiveFiles: blobs
+        .map((b) => b.path)
+        .filter((p) => !/(^|\/)(tests?|__tests__|spec|fixtures?|testdata|examples?|samples?|docs?)\//i.test(p)) // fixtures are not leaks
+        .filter((p) => (/(^|\/)\.env(\.[\w-]+)?$/.test(p) && !/\.(example|sample|template|dist|defaults?)$/.test(p) && !/\.env\.(test|ci)$/.test(p))
+          || /(^|\/)(id_rsa|id_dsa|id_ecdsa|id_ed25519)$/.test(p) || /\.(pem|p12|pfx)$/.test(p)),
+      hasLicenseFile: has(/^(LICENSE|LICENCE|COPYING)(\.[a-z]+)?$/i),
+      hasContributing: has(/^(\.github\/|docs\/)?CONTRIBUTING(\.[a-z]+)?$/i),
+      hasChangelog: has(/^(CHANGELOG|CHANGES|HISTORY|RELEASES)(\.[a-z]+)?$/i),
+      hasDocsDir: has(/^(docs?|documentation|website)\//i),
+      truncated: false,
+    },
+  };
+}
+
+function pickSample(source) {
+  const candidates = source.filter((s) => s.size >= 200 && s.size <= 150_000).sort((a, b) => b.size - a.size);
+  if (candidates.length <= SAMPLE_SIZE) return candidates;
+  // Spread across the size range instead of only the biggest files.
+  const step = candidates.length / SAMPLE_SIZE;
+  return Array.from({ length: SAMPLE_SIZE }, (_, i) => candidates[Math.floor(i * step)]);
+}
+
+// Counts up to 100 items. Returns `fallback` when GitHub refuses the list
+// (it won't list contributors for enormous histories, for instance).
+async function count(path, fallback = 0) {
+  try {
+    const list = await api(path, { allow404: true });
+    return Array.isArray(list) ? list.length : 0;
+  } catch (err) {
+    if (err.status === 429) throw err; // a real rate limit should surface
+    return fallback;
+  }
+}
+
+async function searchCount(q) {
+  try {
+    const r = await api(`/search/issues?q=${encodeURIComponent(q)}&per_page=1`);
+    return r.total_count;
+  } catch {
+    return null; // search has its own tight rate limit; missing it is not fatal
+  }
+}
+
+async function collect(owner, repo) {
+  const info = await api(`/repos/${owner}/${repo}`).catch((err) => {
+    if (err.status === 404) throw new GitHubError(`Can't find github.com/${owner}/${repo}. Check the name, or it may be private.`, 404);
+    throw err;
+  });
+  const full = info.full_name;
+  const branch = info.default_branch;
+  const since = new Date(Date.now() - 90 * DAY).toISOString();
+
+  const [treeRes, readmeText, commits90, contributors, releases, tags, openIssues, closedIssues] = await Promise.all([
+    api(`/repos/${full}/git/trees/${encodeURIComponent(branch)}?recursive=1`, { allow404: true }),
+    api(`/repos/${full}/readme`, { accept: 'application/vnd.github.raw+json', allow404: true }),
+    count(`/repos/${full}/commits?since=${since}&per_page=100`),
+    count(`/repos/${full}/contributors?per_page=100&anon=1`, 100),
+    count(`/repos/${full}/releases?per_page=1`),
+    count(`/repos/${full}/tags?per_page=1`),
+    searchCount(`repo:${full} type:issue state:open`),
+    searchCount(`repo:${full} type:issue state:closed`),
+  ]);
+
+  const entries = treeRes?.tree || [];
+  const { source, langCounts, manifest, summary } = summarizeTree(entries);
+  summary.truncated = Boolean(treeRes?.truncated);
+
+  // Sample source files plus any config-looking files, for code metrics and the secret scan.
+  const sample = pickSample(source);
+  const configLike = entries
+    .filter((e) => e.type === 'blob' && e.size < 50_000 && /(^|\/)(config|settings|secrets?|credentials)[^/]*\.(js|ts|py|json|ya?ml|rb|php|go)$/i.test(e.path) && classifyPath(e.path) !== 'ignored')
+    .filter((e) => !sample.includes(e))
+    .slice(0, 5);
+
+  const texts = await mapLimit([...sample, ...configLike], 8, (f) => raw(full, branch, f.path).catch(() => null));
+  const agg = { files: 0, codeLines: 0, commentLines: 0, functions: 0, decisions: 0, longLines: 0, duplicationPct: 0, secrets: [] };
+  const codeTexts = [];
+  texts.forEach((text, i) => {
+    if (text == null) return;
+    const entry = i < sample.length ? sample[i] : configLike[i - sample.length];
+    agg.secrets.push(...findSecrets(text, entry.path));
+    if (i >= sample.length) return;
+    const lines = text.split('\n');
+    if (text.length / Math.max(1, lines.length) > 200) return; // minified, skip
+    const r = analyzeSource(text, LANG_BY_EXT[extOf(entry.path)]);
+    agg.files++;
+    agg.codeLines += r.codeLines;
+    agg.commentLines += r.commentLines;
+    agg.functions += r.functions;
+    agg.decisions += r.decisions;
+    agg.longLines += r.longLines;
+    codeTexts.push(text);
+  });
+  agg.duplicationPct = duplicationPercent(codeTexts);
+
+  const manifestText = manifest ? await raw(full, branch, manifest) : null;
+  const daysSincePush = Math.max(0, Math.floor((Date.now() - Date.parse(info.pushed_at)) / DAY));
+
+  const rawFacts = {
+    sample: agg,
+    tree: summary,
+    readme: analyzeReadme(readmeText),
+    activity: { daysSincePush, commits90, contributors, hasReleases: releases > 0 || tags > 0, openIssues, closedIssues },
+    deps: {
+      count: manifestText ? countDependencies(manifest, manifestText) : null,
+      manifest,
+      license: info.license && info.license.spdx_id !== 'NOASSERTION' ? info.license.spdx_id : (summary.hasLicenseFile ? 'custom' : null),
+    },
+  };
+  const { scores, evidence } = scoreRepo(rawFacts);
+  const topLangs = Object.entries(langCounts).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([ext, n]) => ({ ext, files: n }));
+
+  return {
+    repo: {
+      fullName: full, owner: info.owner.login, name: info.name, url: info.html_url, description: info.description,
+      stars: info.stargazers_count, forks: info.forks_count, language: info.language, avatar: info.owner.avatar_url,
+      defaultBranch: branch, archived: info.archived, topLangs,
+    },
+    raw: rawFacts,
+    scores,
+    evidence,
+    fighter: toFighter(scores),
+    analyzedAt: new Date().toISOString(),
+  };
+}

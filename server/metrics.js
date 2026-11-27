@@ -1,0 +1,277 @@
+// Pure, offline code metrics. Everything here works on strings so it can be
+// unit-tested without GitHub. These are deliberately lightweight stand-ins for
+// heavier tools (radon/lizard for complexity, jscpd for duplication, gitleaks
+// for secrets): good enough to rank two repos, not a full static analysis.
+
+// ---------- repo input ----------
+
+export function parseRepo(input) {
+  if (typeof input !== 'string') return null;
+  let s = input.trim().replace(/\/+$/, '');
+  if (!s) return null;
+  s = s.replace(/^(https?:\/\/)?(www\.)?/i, '');
+  let parts = s.split('/');
+  if (parts[0].includes('.')) {           // a host: only github.com is ours
+    if (parts[0].toLowerCase() !== 'github.com') return null;
+    parts = parts.slice(1);
+  }
+  if (parts.length < 2) return null;
+  const owner = parts[0];
+  const repo = parts[1].replace(/\.git$/, '');
+  if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(owner)) return null;
+  if (!/^[A-Za-z0-9._-]{1,100}$/.test(repo)) return null;
+  return { owner, repo };
+}
+
+// ---------- file classification ----------
+
+export const LANG_BY_EXT = {
+  js: 'js', jsx: 'js', mjs: 'js', cjs: 'js', ts: 'js', tsx: 'js', vue: 'js', svelte: 'js',
+  py: 'py', rb: 'rb', go: 'go', rs: 'rs', php: 'php', kt: 'kt', kts: 'kt', swift: 'swift', scala: 'scala',
+  java: 'c', c: 'c', h: 'c', cc: 'c', cpp: 'c', cxx: 'c', hpp: 'c', cs: 'c', dart: 'c', m: 'c',
+  ex: 'rb', exs: 'rb', lua: 'lua',
+};
+
+const IGNORED_DIR = /(^|\/)(node_modules|vendor|vendors|third_party|third-party|external|dist|build|out|target|\.next|\.nuxt|coverage|__pycache__|\.venv|venv|env|bower_components|Pods|generated|\.yarn|site-packages|migrations)\//i;
+const IGNORED_FILE = /(\.min\.(js|css)$|\.d\.ts$|\.pb\.go$|_pb2\.py$|\.bundle\.js$|\.generated\.\w+$)/i;
+const TEST_DIR = /(^|\/)(tests?|__tests__|spec|specs|testing|e2e|cypress)\//i;
+const TEST_FILE = /([._-](test|spec|e2e)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py|rb|exs?)$|Tests?\.(java|kt|cs|swift)$|_spec\.rb$)/;
+
+export function extOf(path) {
+  const m = /\.([A-Za-z0-9]+)$/.exec(path);
+  return m ? m[1].toLowerCase() : '';
+}
+
+export function classifyPath(path) {
+  if (IGNORED_DIR.test(path) || IGNORED_FILE.test(path)) return 'ignored';
+  const isCode = Boolean(LANG_BY_EXT[extOf(path)]);
+  if (!isCode) return 'other';
+  if (TEST_DIR.test(path) || TEST_FILE.test(path)) return 'test';
+  return 'source';
+}
+
+// ---------- per-file analysis ----------
+
+const HASH_COMMENT_LANGS = new Set(['py', 'rb']);
+
+const DECISIONS = {
+  js: /\b(?:if|for|while|case|catch)\b|&&|\|\||\?\?/g,
+  py: /\b(?:if|elif|for|while|except|and|or|case)\b/g,
+  rb: /\b(?:if|elsif|unless|while|until|for|when|rescue|and|or)\b|&&|\|\|/g,
+  go: /\b(?:if|for|case|select)\b|&&|\|\|/g,
+  rs: /\b(?:if|for|while|loop|match)\b|&&|\|\|/g,
+  default: /\b(?:if|for|while|case|catch|when|guard)\b|&&|\|\|/g,
+};
+
+const FUNCTIONS = {
+  js: [/\bfunction\b/g, /=>/g, /(?<![\w$.])(?<!function\s+)(?!(?:if|for|while|switch|catch|return|function|with|typeof|await|new)\b)[A-Za-z_$][\w$]*\s*\([^()]*\)\s*(?::\s*[^{=;]+)?\{/g],
+  py: [/^[ \t]*(?:async[ \t]+)?def[ \t]+\w+/gm, /\blambda\b/g],
+  rb: [/^[ \t]*def[ \t]+/gm],
+  go: [/\bfunc\b/g],
+  rs: [/\bfn\s+\w+/g],
+  php: [/\bfunction\b/g],
+  kt: [/\bfun\s+/g],
+  swift: [/\bfunc\s+/g],
+  scala: [/\bdef\s+/g],
+  lua: [/\bfunction\b/g],
+  c: [/^[ \t]*(?!(?:return|if|else|for|while|switch|case|new|throw|delete|do)\b)(?:[\w<>\[\],*&:~?]+[ \t]+)+\**[\w:~]+[ \t]*\([^;{}]*\)[ \t]*(?:const[ \t]*)?(?:throws[ \t][\w., ]+)?(?:\{|$)/gm],
+};
+
+function stripStrings(line) {
+  return line
+    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/'(?:\\.|[^'\\])*'/g, "''")
+    .replace(/`(?:\\.|[^`\\])*`/g, '``');
+}
+
+function countMatches(text, regexes) {
+  let n = 0;
+  for (const re of regexes) n += (text.match(re) || []).length;
+  return n;
+}
+
+export function analyzeSource(text, lang = 'js') {
+  const lines = text.split(/\r?\n/);
+  const hashComments = HASH_COMMENT_LANGS.has(lang);
+  let inBlock = false;      // /* ... */
+  let inDoc = null;         // python """ or '''
+  let commentLines = 0, codeLines = 0, longLines = 0;
+  const code = [];
+
+  for (const raw of lines) {
+    if (raw.length > 120) longLines++;
+    const t = raw.trim();
+    if (!t) continue;
+
+    if (inDoc) { commentLines++; if (t.includes(inDoc)) inDoc = null; continue; }
+    if (inBlock) { commentLines++; if (t.includes('*/')) inBlock = false; continue; }
+
+    if (lang === 'py' && /^[rubfRUBF]?("""|''')/.test(t)) {
+      commentLines++;
+      const q = t.match(/("""|''')/)[1];
+      if (t.indexOf(q, t.indexOf(q) + 3) === -1) inDoc = q;
+      continue;
+    }
+    if (t.startsWith('//') || (hashComments && t.startsWith('#')) || (lang === 'lua' && t.startsWith('--'))) { commentLines++; continue; }
+    if (t.startsWith('/*') || (t.startsWith('*') && !hashComments)) {
+      commentLines++;
+      if (t.startsWith('/*') && !t.includes('*/')) inBlock = true;
+      continue;
+    }
+
+    codeLines++;
+    let c = stripStrings(raw);
+    c = c.replace(/\/\*.*?\*\//g, '');
+    if (c.includes('/*')) { c = c.slice(0, c.indexOf('/*')); inBlock = true; }
+    c = c.replace(/\/\/.*$/, '');
+    if (hashComments) c = c.replace(/#.*$/, '');
+    code.push(c);
+  }
+
+  const codeText = code.join('\n');
+  const decisions = (codeText.match(DECISIONS[lang] || DECISIONS.default) || []).length;
+  const functions = countMatches(codeText, FUNCTIONS[lang] || FUNCTIONS.c);
+  return { codeLines, commentLines, longLines, decisions, functions };
+}
+
+// ---------- duplication ----------
+
+const DUP_WINDOW = 5;
+const NOISE_LINE = /^(import\b|from\b|#include\b|using\b|package\b|require\(|const \w+ = require\(|[{}()[\];,]+$)/;
+
+function normalizedLines(text) {
+  return text.split(/\r?\n/).map((l) => l.trim().replace(/\s+/g, ' ')).filter((l) => l.length > 2 && !NOISE_LINE.test(l));
+}
+
+export function duplicationPercent(texts) {
+  const files = texts.map(normalizedLines);
+  const total = files.reduce((s, f) => s + f.length, 0);
+  if (!total) return 0;
+  const seen = new Map(); // window key -> [[fileIdx, start], ...]
+  files.forEach((lines, fi) => {
+    for (let i = 0; i + DUP_WINDOW <= lines.length; i++) {
+      const key = lines.slice(i, i + DUP_WINDOW).join('\n');
+      if (!seen.has(key)) seen.set(key, []);
+      seen.get(key).push([fi, i]);
+    }
+  });
+  const dup = files.map((f) => new Uint8Array(f.length));
+  for (const spots of seen.values()) {
+    if (spots.length < 2) continue;
+    for (const [fi, start] of spots) for (let k = 0; k < DUP_WINDOW; k++) dup[fi][start + k] = 1;
+  }
+  const dupLines = dup.reduce((s, arr) => s + arr.reduce((a, b) => a + b, 0), 0);
+  return Math.round((dupLines / total) * 1000) / 10;
+}
+
+// ---------- secrets (gitleaks-lite) ----------
+
+const SECRET_RULES = [
+  { kind: 'Private key', re: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/ },
+  { kind: 'AWS access key', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
+  { kind: 'GitHub token', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{60,}\b/ },
+  { kind: 'Slack token', re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
+  { kind: 'Google API key', re: /\bAIza[0-9A-Za-z_-]{35}\b/ },
+  { kind: 'Stripe live key', re: /\b(?:sk|rk)_live_[0-9a-zA-Z]{20,}\b/ },
+  { kind: 'Hard-coded credential', re: /(?:api[_-]?key|secret[_-]?key|client[_-]?secret|password|passwd|access[_-]?token|auth[_-]?token)["']?\s*[:=]\s*["']([^"'\s]{16,})["']/i, group: 1 },
+];
+const PLACEHOLDER = /example|your|xxx|changeme|placeholder|dummy|sample|fake|redacted|<|\$\{|\{\{|process\.env|os\.environ|getenv|\*\*\*/i;
+
+function mask(value) {
+  if (value.startsWith('-----')) return 'BEGIN … PRIVATE KEY';
+  return `${value.slice(0, 4)}… (${value.length} chars)`;
+}
+
+export function findSecrets(text, file) {
+  const hits = [];
+  text.split(/\r?\n/).forEach((line, i) => {
+    for (const rule of SECRET_RULES) {
+      const m = rule.re.exec(line);
+      if (!m) continue;
+      const value = rule.group ? m[rule.group] : m[0];
+      if (PLACEHOLDER.test(value) || (rule.group && PLACEHOLDER.test(line))) continue;
+      hits.push({ kind: rule.kind, file, line: i + 1, preview: mask(value) });
+      break; // one finding per line
+    }
+  });
+  return hits;
+}
+
+// ---------- dependencies ----------
+
+export const MANIFESTS = ['package.json', 'pyproject.toml', 'requirements.txt', 'go.mod', 'Cargo.toml', 'Gemfile', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'composer.json', 'Pipfile'];
+export const LOCKFILES = ['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb', 'bun.lock', 'poetry.lock', 'Pipfile.lock', 'uv.lock', 'Cargo.lock', 'go.sum', 'Gemfile.lock', 'composer.lock', 'gradle.lockfile', 'pdm.lock'];
+
+function tomlSectionKeys(text, sectionTest) {
+  let inSection = false, n = 0;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    const sec = /^\[([^\]]+)\]$/.exec(line);
+    if (sec) { inSection = sectionTest(sec[1]); continue; }
+    if (inSection && /^[A-Za-z0-9_.-]+\s*=/.test(line) && !/^python\s*=/.test(line)) n++;
+  }
+  return n;
+}
+
+export function countDependencies(name, text) {
+  try {
+    switch (name) {
+      case 'package.json': {
+        const j = JSON.parse(text);
+        return ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']
+          .reduce((s, k) => s + Object.keys(j[k] || {}).length, 0);
+      }
+      case 'composer.json': {
+        const j = JSON.parse(text);
+        return [...Object.keys(j.require || {}), ...Object.keys(j['require-dev'] || {})].filter((k) => k !== 'php' && !k.startsWith('ext-')).length;
+      }
+      case 'requirements.txt':
+        return text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#') && !l.startsWith('-')).length;
+      case 'go.mod': {
+        let n = 0, inBlock = false;
+        for (const raw of text.split(/\r?\n/)) {
+          const l = raw.trim();
+          if (/^require\s*\($/.test(l)) { inBlock = true; continue; }
+          if (inBlock && l === ')') { inBlock = false; continue; }
+          if (inBlock && l && !l.startsWith('//')) n++;
+          else if (/^require\s+\S+\s+\S+/.test(l)) n++;
+        }
+        return n;
+      }
+      case 'Cargo.toml':
+        return tomlSectionKeys(text, (s) => /(^|\.)(dev-|build-)?dependencies$/.test(s));
+      case 'Pipfile':
+        return tomlSectionKeys(text, (s) => s === 'packages' || s === 'dev-packages');
+      case 'pyproject.toml': {
+        const poetry = tomlSectionKeys(text, (s) => /^tool\.poetry\.(dev-)?(group\.\w+\.)?dependencies$/.test(s));
+        const arr = /^\s*dependencies\s*=\s*\[([\s\S]*?)\]/m.exec(text);
+        const pep = arr ? (arr[1].match(/["'][^"']+["']/g) || []).length : 0;
+        return poetry + pep;
+      }
+      case 'Gemfile':
+        return (text.match(/^\s*gem\s+['"]/gm) || []).length;
+      case 'pom.xml':
+        return (text.match(/<dependency>/g) || []).length;
+      case 'build.gradle':
+      case 'build.gradle.kts':
+        return (text.match(/^\s*(implementation|api|compileOnly|runtimeOnly|testImplementation|kapt|ksp)\s*[ (]/gm) || []).length;
+      default:
+        return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+// ---------- README ----------
+
+export function analyzeReadme(text) {
+  if (!text) return { words: 0, hasSetup: false, hasCodeBlock: false };
+  const prose = text.replace(/```[\s\S]*?```/g, ' ').replace(/<[^>]+>/g, ' ').replace(/!\[[^\]]*\]\([^)]*\)/g, ' ');
+  const words = (prose.match(/[A-Za-z][\w'-]*/g) || []).length;
+  return {
+    words,
+    hasSetup: /^#{1,4}.*\b(install|installation|getting started|setup|set up|usage|quick ?start|how to (use|run))\b/im.test(text),
+    hasCodeBlock: /```|^ {4}\S/m.test(text),
+  };
+}

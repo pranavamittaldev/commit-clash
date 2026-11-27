@@ -1,0 +1,197 @@
+// Turns raw repo facts into seven 1-10 scores, a weighted total and fighter stats.
+// Every score carries plain-English evidence so the battle commentary (and the
+// person reading the result) can see why.
+
+export const PARAMS = [
+  { key: 'codeQuality', label: 'Code quality', stat: 'attack', statLabel: 'Attack' },
+  { key: 'testing', label: 'Testing', stat: 'defense', statLabel: 'Defense' },
+  { key: 'architecture', label: 'Architecture', stat: 'speed', statLabel: 'Speed' },
+  { key: 'security', label: 'Security', stat: 'guard', statLabel: 'Guard' },
+  { key: 'documentation', label: 'Documentation', stat: 'special', statLabel: 'Special' },
+  { key: 'maintainability', label: 'Maintainability', stat: 'hp', statLabel: 'HP' },
+  { key: 'dependencies', label: 'Dependencies', stat: 'stamina', statLabel: 'Stamina' },
+];
+
+export const WEIGHT_PRESETS = {
+  balanced: {
+    label: 'Balanced',
+    weights: { codeQuality: 0.25, testing: 0.2, architecture: 0.15, security: 0.15, documentation: 0.1, maintainability: 0.1, dependencies: 0.05 },
+  },
+  library: {
+    label: 'Picking a library',
+    weights: { codeQuality: 0.15, testing: 0.2, architecture: 0.1, security: 0.2, documentation: 0.1, maintainability: 0.2, dependencies: 0.05 },
+  },
+  hackathon: {
+    label: 'Hackathon judge',
+    weights: { codeQuality: 0.3, testing: 0.1, architecture: 0.2, security: 0.1, documentation: 0.2, maintainability: 0.05, dependencies: 0.05 },
+  },
+};
+
+const round1 = (x) => Math.round(x * 10) / 10;
+const round2 = (x) => Math.round(x * 100) / 100;
+const clamp = (x) => Math.min(10, Math.max(1, x));
+const mean = (xs) => xs.reduce((s, x) => s + x, 0) / xs.length;
+const pct = (x) => `${Math.round(x * 100)}%`;
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+// Fixed bands, so scoring stays objective and repeatable.
+export const thresholds = {
+  complexity: (avg) => (avg < 5 ? 10 : avg <= 10 ? 7 : avg <= 15 ? 5 : 3),
+  duplication: (p) => (p < 3 ? 10 : p <= 10 ? 6 : p <= 20 ? 4 : 2),
+  longLinePct: (p) => (p < 1 ? 10 : p < 3 ? 8 : p < 8 ? 6 : p < 15 ? 4 : 2),
+  functionLength: (n) => (n <= 20 ? 10 : n <= 40 ? 8 : n <= 60 ? 6 : n <= 100 ? 4 : 2),
+  testRatio: (r, tests) => (tests === 0 ? 1 : r < 0.05 ? 3 : r < 0.15 ? 5 : r < 0.3 ? 7 : 9),
+  rootFraction: (f, total) => (total < 6 ? 8 : f <= 0.1 ? 10 : f <= 0.3 ? 8 : f <= 0.5 ? 6 : 4),
+  godFileShare: (f) => (f === 0 ? 10 : f < 0.05 ? 8 : f < 0.15 ? 6 : 4),
+  crowding: (n) => (n <= 20 ? 10 : n <= 40 ? 8 : n <= 80 ? 6 : 4),
+  readmeWords: (w) => (w === 0 ? 1 : w < 50 ? 3 : w < 200 ? 5 : w < 600 ? 7 : 8),
+  commentRatio: (r) => (r >= 0.15 ? 10 : r >= 0.08 ? 8 : r >= 0.04 ? 6 : r >= 0.01 ? 4 : 2),
+  recencyDays: (d) => (d <= 30 ? 10 : d <= 90 ? 8 : d <= 180 ? 6 : d <= 365 ? 4 : 2),
+  commits90: (n) => (n >= 50 ? 10 : n >= 20 ? 8 : n >= 5 ? 6 : n >= 1 ? 4 : 2),
+  contributors: (n) => (n >= 10 ? 10 : n >= 5 ? 8 : n >= 2 ? 6 : 3),
+  issueCloseRatio: (r) => (r === null ? 7 : r >= 0.8 ? 10 : r >= 0.6 ? 8 : r >= 0.4 ? 6 : r >= 0.2 ? 4 : 2),
+  depCount: (n) => (n === null ? 8 : n <= 10 ? 10 : n <= 30 ? 8 : n <= 60 ? 6 : n <= 100 ? 4 : 3),
+};
+
+function scoreCodeQuality({ sample }) {
+  if (!sample.files) return { score: 5, evidence: ['No source files to sample, so code quality sits at a neutral 5'] };
+  const fns = sample.functions || Math.max(1, Math.round(sample.codeLines / 50));
+  const avgComplexity = 1 + sample.decisions / fns;
+  const avgFnLen = sample.codeLines / fns;
+  const longPct = (sample.longLines / Math.max(1, sample.codeLines)) * 100;
+  const cx = thresholds.complexity(avgComplexity);
+  const dup = thresholds.duplication(sample.duplicationPct);
+  const readability = mean([thresholds.longLinePct(longPct), thresholds.functionLength(avgFnLen)]);
+  return {
+    score: mean([cx, dup, readability]),
+    evidence: [
+      `Average complexity about ${round1(avgComplexity)} branches per function across ${plural(sample.files, 'sampled file')}`,
+      `${round1(sample.duplicationPct)}% of sampled lines are copy-pasted blocks`,
+      `Functions run about ${Math.round(avgFnLen)} lines on average; ${round1(longPct)}% of lines are over 120 characters`,
+    ],
+  };
+}
+
+function scoreTesting({ tree }) {
+  const ratio = tree.testFiles / Math.max(1, tree.sourceFiles);
+  let score = thresholds.testRatio(ratio, tree.testFiles);
+  if (tree.workflows > 0) score += 1;
+  return {
+    score,
+    evidence: [
+      tree.testFiles === 0
+        ? 'No test files found'
+        : `${plural(tree.testFiles, 'test file')} for ${plural(tree.sourceFiles, 'source file')} (${pct(ratio)})`,
+      tree.workflows > 0 ? `CI: ${plural(tree.workflows, 'GitHub Actions workflow')}` : 'No CI workflows found',
+    ],
+  };
+}
+
+function scoreArchitecture({ tree }) {
+  const total = tree.sourceFiles;
+  const rootFrac = tree.rootSourceFiles / Math.max(1, total);
+  const godShare = tree.godFiles / Math.max(1, total);
+  return {
+    score: mean([thresholds.rootFraction(rootFrac, total), thresholds.godFileShare(godShare), thresholds.crowding(tree.maxFilesInDir)]),
+    evidence: [
+      total < 6 ? `Small codebase: ${plural(total, 'source file')}` : `${pct(rootFrac)} of source files sit loose in the root folder`,
+      tree.godFiles ? `${plural(tree.godFiles, 'giant file')} over 40 KB` : 'No giant files over 40 KB',
+      `The busiest folder holds ${plural(tree.maxFilesInDir, 'source file')}`,
+    ],
+  };
+}
+
+function scoreSecurity({ sample, tree }) {
+  const evidence = [];
+  let score = 9;
+  if (tree.hasSecurityMd) { score += 1; evidence.push('Has a SECURITY.md policy'); }
+  if (!tree.hasDependabot) { score -= 1; evidence.push('No Dependabot or Renovate config'); } else evidence.push('Dependabot or Renovate keeps dependencies patched');
+  if (tree.hasManifest && !tree.hasLockfile) { score -= 1; evidence.push('Dependencies are not locked (no lockfile)'); }
+  if (sample.secrets.length) {
+    score -= Math.min(6, 3 * sample.secrets.length);
+    const kinds = [...new Set(sample.secrets.map((s) => s.kind))].join(', ');
+    evidence.push(`Possible committed secrets: ${plural(sample.secrets.length, 'finding')} (${kinds})`);
+  } else {
+    evidence.push(`No secrets found in ${plural(sample.files, 'scanned file')}`);
+  }
+  if (tree.sensitiveFiles.length) {
+    score -= 3;
+    evidence.push(`Sensitive files committed: ${tree.sensitiveFiles.slice(0, 3).join(', ')}`);
+  }
+  return { score, evidence };
+}
+
+function scoreDocumentation({ readme, tree, sample }) {
+  let readmeScore = thresholds.readmeWords(readme.words);
+  if (readme.words) readmeScore += (readme.hasSetup ? 1 : 0) + (readme.hasCodeBlock ? 1 : 0);
+  const extras = [tree.hasLicenseFile && 'license', tree.hasContributing && 'contributing guide', tree.hasChangelog && 'changelog', tree.hasDocsDir && 'docs folder'].filter(Boolean);
+  const extrasScore = Math.min(10, 2 + 2 * extras.length);
+  const ratio = sample.commentLines / Math.max(1, sample.codeLines + sample.commentLines);
+  const commentScore = sample.files ? thresholds.commentRatio(ratio) : 5;
+  return {
+    score: 0.5 * Math.min(10, readmeScore) + 0.25 * extrasScore + 0.25 * commentScore,
+    evidence: [
+      readme.words ? `README: ${readme.words} words${readme.hasSetup ? ', with setup steps' : ', no setup section'}${readme.hasCodeBlock ? ' and code examples' : ''}` : 'No README',
+      extras.length ? `Has a ${extras.join(', ')}` : 'No license, contributing guide, changelog or docs folder',
+      sample.files ? `${pct(ratio)} of sampled lines are comments or docstrings` : 'No code sampled for comments',
+    ],
+  };
+}
+
+function scoreMaintainability({ activity }) {
+  const { daysSincePush, commits90, contributors, hasReleases, openIssues, closedIssues } = activity;
+  const totalIssues = (openIssues ?? 0) + (closedIssues ?? 0);
+  const closeRatio = closedIssues === null || totalIssues === 0 ? null : closedIssues / totalIssues;
+  return {
+    score: mean([
+      thresholds.recencyDays(daysSincePush), thresholds.commits90(commits90), thresholds.contributors(contributors),
+      hasReleases ? 10 : 5, thresholds.issueCloseRatio(closeRatio),
+    ]),
+    evidence: [
+      `Last push ${daysSincePush === 0 ? 'today' : `${plural(daysSincePush, 'day')} ago`}; ${commits90 >= 100 ? '100+' : commits90} commits in the last 90 days`,
+      `${contributors >= 100 ? '100+' : contributors} contributor${contributors === 1 ? ' (bus factor of one)' : 's'}`,
+      hasReleases ? 'Ships tagged releases' : 'No releases or tags',
+      closeRatio === null ? 'No issue history to judge' : `${pct(closeRatio)} of ${totalIssues} issues closed`,
+    ],
+  };
+}
+
+function scoreDependencies({ deps, tree }) {
+  const parts = [thresholds.depCount(deps.count)];
+  const evidence = [deps.count === null ? 'No dependency manifest found' : `${deps.count} ${deps.count === 1 ? 'dependency' : 'dependencies'} in ${deps.manifest}`];
+  if (tree.hasManifest) { parts.push(tree.hasLockfile ? 10 : 5); evidence.push(tree.hasLockfile ? 'Versions pinned by a lockfile' : 'No lockfile'); }
+  parts.push(deps.license ? 10 : 3);
+  evidence.push(deps.license ? `License: ${deps.license}` : 'No license, so nobody may legally reuse it');
+  return { score: mean(parts), evidence };
+}
+
+const SCORERS = {
+  codeQuality: scoreCodeQuality, testing: scoreTesting, architecture: scoreArchitecture, security: scoreSecurity,
+  documentation: scoreDocumentation, maintainability: scoreMaintainability, dependencies: scoreDependencies,
+};
+
+export function scoreRepo(raw) {
+  const scores = {}, evidence = {};
+  for (const { key } of PARAMS) {
+    const r = SCORERS[key](raw);
+    scores[key] = round1(clamp(r.score));
+    evidence[key] = r.evidence;
+  }
+  return { scores, evidence };
+}
+
+export function weightedTotal(scores, weights) {
+  return round2(PARAMS.reduce((s, { key }) => s + (weights[key] || 0) * scores[key], 0));
+}
+
+export function toFighter(scores) {
+  return {
+    hp: Math.round(100 + scores.maintainability * 10),
+    attack: Math.round(scores.codeQuality * 10),
+    defense: Math.round(scores.testing * 10),
+    speed: Math.round(scores.architecture * 10),
+    guard: Math.round(scores.security * 10),
+    special: Math.round(scores.documentation * 10),
+    stamina: Math.round(scores.dependencies * 10),
+  };
+}

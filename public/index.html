@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Commit Clash: two GitHub repos, one fight</title>
+  <meta name="description" content="Put two GitHub repos in the ring. Each is scored on code quality, tests, architecture, security, docs, upkeep and dependencies, then they fight.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Ultra&family=Chivo:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="app.css">
+  <script>document.documentElement.classList.add('js');</script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="bar">
+    <div class="container bar__inner">
+      <a class="wordmark" href="/" aria-label="Commit Clash, start over">Commit Clash</a>
+      <nav aria-label="Main">
+        <a href="#method">How scoring works</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="container">
+    <form class="card" id="match" novalidate>
+      <h1>Pick two repos to fight</h1>
+      <div class="card__corners">
+        <div class="corner corner--a">
+          <label for="repo-a">Left corner</label>
+          <input id="repo-a" name="a" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="owner/repo or a GitHub link" required>
+        </div>
+        <span class="card__vs" aria-hidden="true">vs</span>
+        <div class="corner corner--b">
+          <label for="repo-b">Right corner</label>
+          <input id="repo-b" name="b" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="owner/repo or a GitHub link" required>
+        </div>
+      </div>
+      <div class="card__row">
+        <fieldset class="seg" id="presets">
+          <legend>Judge by</legend>
+          <input type="radio" name="preset" id="p-balanced" value="balanced" checked><label for="p-balanced">Balanced</label>
+          <input type="radio" name="preset" id="p-library" value="library"><label for="p-library">Picking a library</label>
+          <input type="radio" name="preset" id="p-hackathon" value="hackathon"><label for="p-hackathon">Hackathon judge</label>
+        </fieldset>
+        <button class="btn" type="submit" id="go">Weigh them in</button>
+      </div>
+      <p class="card__help" id="match-help" aria-live="polite"></p>
+    </form>
+
+    <section class="result" id="result" aria-live="polite" aria-busy="false">
+      <div class="empty" id="empty">
+        <h2>The ring is empty</h2>
+        <p>Name two repos above, or start with one of these match-ups.</p>
+        <ul class="examples">
+          <li><button type="button" class="link-btn" data-a="expressjs/express" data-b="pallets/flask">Express vs Flask</button></li>
+          <li><button type="button" class="link-btn" data-a="vuejs/core" data-b="sveltejs/svelte">Vue vs Svelte</button></li>
+          <li><button type="button" class="link-btn" data-a="spf13/cobra" data-b="urfave/cli">Cobra vs urfave/cli</button></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="method" id="method">
+      <h2>How the scores are worked out</h2>
+      <p>Each repo is read from GitHub: its file tree, README, commits, contributors, releases and issues, plus 20 source files sampled across the codebase. No code is run, so these are estimates, built the same way for both sides.</p>
+      <table class="method__table">
+        <thead><tr><th scope="col">Parameter</th><th scope="col">Becomes</th><th scope="col">What is measured</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Code quality</th><td>Attack</td><td>Branches per function, copy-pasted blocks, function length, over-long lines</td></tr>
+          <tr><th scope="row">Testing</th><td>Defense</td><td>Test files per source file, CI workflows</td></tr>
+          <tr><th scope="row">Architecture</th><td>Speed</td><td>Files loose in the root, giant files, crowded folders</td></tr>
+          <tr><th scope="row">Security</th><td>Guard</td><td>Secret scan of sampled files, committed key and .env files, lockfile, Dependabot, security policy</td></tr>
+          <tr><th scope="row">Documentation</th><td>Special</td><td>README length, setup steps, examples, license and contributing files, comment share</td></tr>
+          <tr><th scope="row">Maintainability</th><td>HP</td><td>Last push, commits in 90 days, contributors, releases, share of issues closed</td></tr>
+          <tr><th scope="row">Dependencies</th><td>Stamina</td><td>How many, whether locked, whether licensed</td></tr>
+        </tbody>
+      </table>
+      <p class="method__note">Left out on purpose: test coverage, benchmarks and deep static analysis, which all need the code cloned and run.</p>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="container">
+      <p>Commit Clash reads public GitHub data. Results are cached for six hours.</p>
+    </div>
+  </footer>
+
+  <template id="tpl-loading">
+    <div class="loading">
+      <p class="loading__label">Reading both repos from GitHub. A big one takes about ten seconds.</p>
+      <div class="tape tape--skeleton" aria-hidden="true">
+        <div class="sk"></div><div class="sk"></div><div class="sk"></div><div class="sk"></div><div class="sk"></div><div class="sk"></div><div class="sk"></div>
+      </div>
+    </div>
+  </template>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+[
+ {
+  "scope": "app",
+  "shape": "app screen",
+  "theme": "halftone",
+  "axes": "light/slab-serif/warm",
+  "nav": "top bar, wordmark and one link",
+  "footer": "one line",
+  "imagery": "none",
+  "photos": [],
+  "signature": "tale of the tape: mirrored score bars per parameter",
+  "sections": [
+   "form",
+   "verdict",
+   "tape",
+   "fighter stats",
+   "method"
+  ],
+  "prompt": "anime fighting game that battles two GitHub repos scored on code quality",
+  "date": "2026-11-27",
+  "mode": "build"
+ }
+]
