@@ -73,7 +73,12 @@ Sound effects, music and voices come from the **RepoRivals audio engine** by anm
 
 `public/game/sound.js` maps fight events to it: the weigh-in gets a scan sound and "Scanning express... and flask!"; the bell rings and the music starts with the fight; hits swoosh and bonk, blocks shimmer, crits announce the weak spot ("Critical hit! Security breached!"), shattered armour crashes ("flask's helmet is shattered! No test cover!"), and each fighter speaks its own trash talk in its own voice. Skipping to the result stays quiet until the final bell, Pause stops the audio, and the **Sound on/off** switch in the top bar is remembered between visits. Audio only starts after a click, as browsers require.
 
-License note: the engine's repository has no license file yet; see `public/vendor/reporivals-audio-engine/SOURCE.md`.
+The engine is used with its author's permission; its own repository has no license file yet, so see `public/vendor/reporivals-audio-engine/SOURCE.md` before reusing it elsewhere.
+
+## Contributors
+
+- **Pranava Mittal** ([@pranavamittaldev](https://github.com/pranavamittaldev)): analyzer, scoring, fight engine, game.
+- **ANMOL ARORA** ([@anmxlarxra1](https://github.com/anmxlarxra1)): the RepoRivals audio engine behind every sound effect, the music and the fighter voices.
 
 ## Build batches
 
